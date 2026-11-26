@@ -199,6 +199,19 @@ INDICATOR_TOPIC_KEYWORDS = {
     ],
 }
 
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+|(?<=[;])\s+|(?<=\n)\s*")
+_CLAUSE_BOUNDARY_RE = re.compile(
+    r"(?:,\s*(?:natomiast|podczas gdy|z kolei|zaś|jednak|niemniej|chociaż|mimo że|mimo iż|ale|lecz|a|oraz|gdy|ponieważ|bo)\s+)"
+    r"|(?:\s+-\s+\*\*[^*]+\*\*:\s*)"
+    r"|(?:\s*;\s*)"
+    r"|(?:\s+-\s+)",
+    flags=re.IGNORECASE,
+)
+_SUBORDINATE_START_RE = re.compile(
+    r"^\s*(?:mimo\s+(?:że|iż)|chociaż|chociażby|podczas\s+gdy|gdy|o\s+ile|jeśli|jeżeli|pomimo\s+(?:że|iż))",
+    flags=re.IGNORECASE,
+)
+
 
 class EconomyEvaluator:
   """Rygorystyczny ewaluator makroekonomiczny z aparatem krytycznym i weryfikacją wieloźródłową."""
@@ -954,15 +967,17 @@ class EconomyEvaluator:
     - Rozpoznaje jednoznaczne odniesienia metodologiczne i geograficzne.
     - Rozróżnia metodologię (np. BAEL vs rejestrowane, CPI vs HICP, r/r vs kw/kw) oraz kraj (PL vs EU).
     - W przypadku określeń ogólnych (np. sama 'stopa bezrobocia', samo 'PKB', sama 'inflacja')
-      NIE ZGADUJE wskaźnika (zwraca None), aby ogólne sformułowania językowe nie nadpisywały
+      lub gdy w segmencie występują sprzeczne wskaźniki z różnych domen, NIE ZGADUJE wskaźnika
+      (zwraca None), aby ogólne/wieloznaczne sformułowania językowe nie nadpisywały
       zatwierdzonych kodów ze źródeł.
     """
     lower = text.lower()
+    detected = []
 
     # 1. Sprawdzenie jawnych kodów wskaźników z granicami słów
     for code in INDICATOR_TOPIC_KEYWORDS:
       if re.search(r"\b" + re.escape(code.lower()) + r"\b", lower):
-        return code
+        detected.append(code)
 
     # 2. Jednoznaczne odniesienia do bezrobocia (BAEL / LFS vs bezrobocie rejestrowane)
     has_lfs = any(k in lower for k in ("bael", "lfs", "zharmonizowan stopa bezrobocia", "zharmonizowanego bezrobocia"))
@@ -971,49 +986,58 @@ class EconomyEvaluator:
     has_pl_geo = any(k in lower for k in ("w polsce", "krajow", "polsce"))
 
     if has_lfs and not has_reg:
-      return "EU_UNEMPLOYMENT_RATE" if (has_eu_geo and not has_pl_geo) else "PL_UNEMPLOYMENT_LFS_RATE"
+      detected.append("EU_UNEMPLOYMENT_RATE" if (has_eu_geo and not has_pl_geo) else "PL_UNEMPLOYMENT_LFS_RATE")
     if has_reg and not has_lfs:
-      return "PL_UNEMPLOYMENT_REGISTERED_RATE"
+      detected.append("PL_UNEMPLOYMENT_REGISTERED_RATE")
     if any(k in lower for k in ("liczba bezrobotnych", "wolumen bezrobotnych", "osób bezrobotnych")):
-      return "PL_UNEMPLOYMENT_COUNT"
+      detected.append("PL_UNEMPLOYMENT_COUNT")
 
     # 3. Jednoznaczne odniesienia do inflacji (CPI vs HICP, PL vs EU)
     has_hicp = "hicp" in lower or "zharmonizowan" in lower
     has_cpi = "cpi" in lower or "cen towarów i usług konsumpcyjnych" in lower
     if has_hicp and not has_cpi:
-      return "EU_HICP_YOY" if (has_eu_geo and not has_pl_geo) else "PL_HICP_YOY"
+      detected.append("EU_HICP_YOY" if (has_eu_geo and not has_pl_geo) else "PL_HICP_YOY")
     if has_cpi and not has_hicp:
-      return "PL_CPI_YOY"
+      detected.append("PL_CPI_YOY")
 
     # 4. Jednoznaczne odniesienia do PKB (r/r vs kw/kw, PL vs EU, wolumen)
     if "pkb" in lower or "gdp" in lower or "produkt krajowy brutto" in lower:
       if any(k in lower for k in ("mln eur", "cenach stałych z 2010", "wolumen pkb")):
-        return "EU_GDP_VOLUME" if (has_eu_geo and not has_pl_geo) else "PL_GDP_VOLUME"
+        detected.append("EU_GDP_VOLUME" if (has_eu_geo and not has_pl_geo) else "PL_GDP_VOLUME")
       has_qoq = any(k in lower for k in ("k/k", "kw/kw", "kwartał do kwartału", "kwartaln dynamik", "qoq"))
       has_yoy = any(k in lower for k in ("r/r", "rok do roku", "roczn dynamik", "yoy"))
       if has_qoq and not has_yoy:
-        return "EU_GDP_QOQ" if (has_eu_geo and not has_pl_geo) else "PL_GDP_QOQ"
+        detected.append("EU_GDP_QOQ" if (has_eu_geo and not has_pl_geo) else "PL_GDP_QOQ")
       if has_yoy and not has_qoq:
-        return "EU_GDP_YOY" if (has_eu_geo and not has_pl_geo) else "PL_GDP_YOY"
+        detected.append("EU_GDP_YOY" if (has_eu_geo and not has_pl_geo) else "PL_GDP_YOY")
 
     # 5. Stopy procentowe NBP
     if any(k in lower for k in ("realna stopa", "realnej stopy", "realne stopy")):
-      return "PL_REAL_INTEREST_RATE"
+      detected.append("PL_REAL_INTEREST_RATE")
     if any(k in lower for k in ("stopa referencyjn", "stóp nbp", "stopa nbp", "rpp", "rada polityki pieniężnej")):
-      return "PL_NBP_REFERENCE_RATE"
+      detected.append("PL_NBP_REFERENCE_RATE")
 
     # 6. Kursy walut
     if any(k in lower for k in ("eur/pln", "kurs euro", "zł/eur")):
-      return "PL_FX_EUR_PLN"
+      detected.append("PL_FX_EUR_PLN")
     if any(k in lower for k in ("usd/pln", "kurs dolara", "zł/usd")):
-      return "PL_FX_USD_PLN"
+      detected.append("PL_FX_USD_PLN")
 
     # 7. Wynagrodzenia i zatrudnienie
     if any(k in lower for k in ("przeciętne wynagrodzenie", "średnie wynagrodzenie", "średnia płaca", "wynagrodzenie brutto", "płaca w sektorze")):
-      return "PL_WAGE_AVERAGE_GROSS"
+      detected.append("PL_WAGE_AVERAGE_GROSS")
     if any(k in lower for k in ("przeciętne zatrudnienie", "zatrudnienie w sektorze")):
-      return "PL_EMPLOYMENT_GROWTH"
+      detected.append("PL_EMPLOYMENT_GROWTH")
 
+    unique = list(dict.fromkeys(detected))
+    if not unique:
+      return None
+    if len(unique) == 1:
+      return unique[0]
+    # Jeśli wszystkie wykryte kody są wzajemnie kompatybilnymi aliasami, zwróć pierwszy
+    first = unique[0]
+    if all(self._are_indicators_compatible(first, other) for other in unique[1:]):
+      return first
     return None
 
   def _verify_claim_context_consistency(
@@ -1635,17 +1659,81 @@ class EconomyEvaluator:
                   next_start = num_matches[idx + 1].start() if idx + 1 < len(num_matches) else len(line_str)
                   after_text = line_str[nm.end():next_start]
 
-                  fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", after_text)]
-                  if fn_matches:
-                      m_fn_last = list(re.finditer(r"\[(\d+)\]", after_text))[-1]
-                      clause_end = nm.end() + m_fn_last.end()
+                  # 1. Wykrycie przypisów powiązanych bezpośrednio z liczbą
+                  fn_post_m = re.match(r"^\s*((?:\[\d+\]\s*)+)", after_text)
+                  if fn_post_m:
+                      fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", fn_post_m.group(0))]
+                      fn_end = nm.end() + fn_post_m.end()
                   else:
-                      before_text = line_str[prev_boundary:nm.start()]
-                      fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", before_text)]
-                      clause_end = next_start
+                      lead_fn_m = re.search(r"((?:\[\d+\]\s*)+)$", line_str[prev_boundary:nm.start()])
+                      if lead_fn_m:
+                          fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", lead_fn_m.group(0))]
+                          fn_end = nm.end()
+                      else:
+                          fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", after_text)]
+                          if fn_matches:
+                              m_fn_last = list(re.finditer(r"\[(\d+)\]", after_text))[-1]
+                              fn_end = nm.end() + m_fn_last.end()
+                          else:
+                              before_text = line_str[prev_boundary:nm.start()]
+                              fn_matches = [int(f) for f in re.findall(r"\[(\d+)\]", before_text)]
+                              fn_end = nm.end()
 
-                  context_segment = line_str[prev_boundary:clause_end]
-                  prev_boundary = clause_end
+                  # 2. Wyznaczenie końca klauzuli / zdania dla bieżącego twierdzenia
+                  inter_text = line_str[fn_end:next_start]
+                  if idx + 1 < len(num_matches):
+                      sent_m = list(_SENTENCE_BOUNDARY_RE.finditer(inter_text))
+                      if sent_m:
+                          clause_end = fn_end + sent_m[0].start()
+                          next_boundary = fn_end + sent_m[0].end()
+                      else:
+                          cl_m = list(_CLAUSE_BOUNDARY_RE.finditer(inter_text))
+                          if cl_m:
+                              clause_end = fn_end + cl_m[0].start()
+                              next_boundary = fn_end + cl_m[0].start()
+                          else:
+                              comma_m = list(re.finditer(r",\s+", inter_text))
+                              if comma_m:
+                                  clause_end = fn_end + comma_m[0].start()
+                                  next_boundary = fn_end + comma_m[0].end()
+                              else:
+                                  clause_end = fn_end
+                                  next_boundary = fn_end
+                  else:
+                      sent_m = list(_SENTENCE_BOUNDARY_RE.finditer(inter_text))
+                      if sent_m:
+                          clause_end = fn_end + sent_m[0].start()
+                      else:
+                          clause_end = len(line_str)
+                      next_boundary = len(line_str)
+
+                  # 3. Wyznaczenie początku kontekstu zdaniowego / klauzulowego
+                  lead_text = line_str[prev_boundary:nm.start()]
+                  sent_leads = list(_SENTENCE_BOUNDARY_RE.finditer(lead_text))
+                  if sent_leads:
+                      context_start = prev_boundary + sent_leads[-1].end()
+                  else:
+                      cl_leads = list(_CLAUSE_BOUNDARY_RE.finditer(lead_text))
+                      if cl_leads:
+                          context_start = prev_boundary + cl_leads[-1].end()
+                      else:
+                          if _SUBORDINATE_START_RE.search(lead_text):
+                              comma_leads = list(re.finditer(r",\s+", lead_text))
+                              if comma_leads:
+                                  context_start = prev_boundary + comma_leads[0].end()
+                              else:
+                                  context_start = prev_boundary
+                          elif prev_boundary > 0:
+                              comma_leads = list(re.finditer(r",\s+", lead_text))
+                              if comma_leads:
+                                  context_start = prev_boundary + comma_leads[-1].end()
+                              else:
+                                  context_start = prev_boundary
+                          else:
+                              context_start = prev_boundary
+
+                  context_segment = line_str[context_start:clause_end].strip()
+                  prev_boundary = next_boundary
 
                   # A0. Weryfikacja czy liczba jest zatwierdzonym wyliczeniem pochodnym (np. PL_REAL_INTEREST_RATE)
                   # Wymagane: zgodność wartości, jednostka p.p. (nie %), kontekst wyliczenia (realna stopa)

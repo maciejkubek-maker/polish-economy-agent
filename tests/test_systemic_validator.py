@@ -1114,3 +1114,252 @@ def test_full_offline_e2e_all_indicators_pipeline_to_flask(tmp_path, monkeypatch
     latest_rep = db.get_latest_report("PL")
     assert latest_rep["report_id"] == result.report_id
     assert "99.9%" not in latest_rep["report_html"]
+
+
+# ==============================================================================
+# REGRESJA: RUN_dc41a66da621 — GRANICE KONTEKSTU DLA WIELU WSKAŹNIKÓW W AKAPICIE / ZDANIU
+# ==============================================================================
+
+@pytest.fixture
+def run_dc41a66da621_fixtures():
+    obs = [
+        {
+            "indicator_code": "PL_UNEMPLOYMENT_REGISTERED_RATE",
+            "observation_id": "OBS_REG_UNEMP_58",
+            "value_decimal": "5.8",
+            "unit_code": "PCT",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30",
+            "source_id": "SRC_GUS",
+            "institution": "GUS",
+            "country_code": "PL",
+        },
+        {
+            "indicator_code": "PL_NBP_REFERENCE_RATE",
+            "observation_id": "OBS_NBP_RATE_375",
+            "value_decimal": "3.75",
+            "unit_code": "PCT",
+            "period_start": "2026-03-05",
+            "period_end": "2026-03-05",
+            "source_id": "SRC_NBP",
+            "institution": "NBP",
+            "country_code": "PL",
+        },
+    ]
+    citations = [
+        {
+            "idx": 5,
+            "observation_id": "OBS_REG_UNEMP_58",
+            "indicator_code": "PL_UNEMPLOYMENT_REGISTERED_RATE",
+            "indicator_name": "Stopa bezrobocia rejestrowanego",
+            "institution": "GUS",
+            "url": "https://stat.gov.pl",
+            "source_id": "SRC_GUS",
+            "is_official": True,
+            "period": "IX 2026",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30",
+            "value_decimal": "5.8",
+        },
+        {
+            "idx": 7,
+            "observation_id": "OBS_NBP_RATE_375",
+            "indicator_code": "PL_NBP_REFERENCE_RATE",
+            "indicator_name": "Stopa referencyjna NBP",
+            "institution": "NBP",
+            "url": "https://nbp.pl",
+            "source_id": "SRC_NBP",
+            "is_official": True,
+            "period": "III 2026",
+            "period_start": "2026-03-05",
+            "period_end": "2026-03-05",
+            "value_decimal": "3.75",
+        },
+    ]
+    claims_both = [
+        {
+            "indicator_code": "PL_UNEMPLOYMENT_REGISTERED_RATE",
+            "observation_id": "OBS_REG_UNEMP_58",
+            "value_decimal": "5.8",
+            "unit_code": "PCT",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30",
+            "citation_idx": 5,
+        },
+        {
+            "indicator_code": "PL_NBP_REFERENCE_RATE",
+            "observation_id": "OBS_NBP_RATE_375",
+            "value_decimal": "3.75",
+            "unit_code": "PCT",
+            "period_start": "2026-03-05",
+            "period_end": "2026-03-05",
+            "citation_idx": 7,
+        },
+    ]
+    return obs, citations, claims_both
+
+
+def test_run_dc41a66da621_separate_sentences_passes(run_dc41a66da621_fixtures):
+    """Poprawny akapit zawierający bezrobocie 5.8% [5] i stopę NBP 3.75% [7] w osobnych zdaniach musi przejść."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa bezrobocia rejestrowanego ukształtowała się na poziomie 5.8% [5]. Z kolei stopa referencyjna NBP wynosi 3.75% [7].",
+            "2": "Ryzyka makroekonomiczne.",
+            "3": "- **Kredyty i Raty:** Bez zmian.\n- **Ceny i Zakupy:** Stabilnie.\n- **Praca i Zarobki:** Dobra sytuacja.",
+            "4": "Przedsiębiorcy planują inwestycje.",
+            "5": "Ocena ogólna stabilna.",
+        },
+    }
+    parsed = _run_validation(evaluator, json.dumps(candidate), citations, obs)
+    assert parsed is not None
+
+
+def test_run_dc41a66da621_single_sentence_passes(run_dc41a66da621_fixtures):
+    """Poprawny akapit zawierający bezrobocie 5.8% [5] i stopę NBP 3.75% [7] w jednym zdaniu musi przejść."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa bezrobocia rejestrowanego wynosi 5.8% [5], natomiast stopa referencyjna NBP kształtuje się na poziomie 3.75% [7].",
+            "2": "Ryzyka makroekonomiczne.",
+            "3": "- **Kredyty i Raty:** Bez zmian.\n- **Ceny i Zakupy:** Stabilnie.\n- **Praca i Zarobki:** Dobra sytuacja.",
+            "4": "Przedsiębiorcy planują inwestycje.",
+            "5": "Ocena ogólna stabilna.",
+        },
+    }
+    parsed = _run_validation(evaluator, json.dumps(candidate), citations, obs)
+    assert parsed is not None
+
+
+def test_run_dc41a66da621_nbp_first_then_unemployment_passes(run_dc41a66da621_fixtures):
+    """Obie wartości w jednym zdaniu, gdzie stopa NBP 3.75% [7] występuje przed bezrobociem 5.8% [5]."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa referencyjna NBP wynosi 3.75% [7], podczas gdy stopa bezrobocia rejestrowanego wynosi 5.8% [5].",
+            "2": "Ryzyka makroekonomiczne.",
+            "3": "- **Kredyty i Raty:** Bez zmian.\n- **Ceny i Zakupy:** Stabilnie.\n- **Praca i Zarobki:** Dobra sytuacja.",
+            "4": "Przedsiębiorcy planują inwestycje.",
+            "5": "Ocena ogólna stabilna.",
+        },
+    }
+    parsed = _run_validation(evaluator, json.dumps(candidate), citations, obs)
+    assert parsed is not None
+
+
+def test_run_dc41a66da621_unemployment_mention_without_number_preceding_nbp_rate_passes(run_dc41a66da621_fixtures):
+    """Wzmianka o bezrobociu rejestrowanym (bez liczby) nie może infekować kontekstu stopy NBP 3.75% [7]."""
+    evaluator = EconomyEvaluator()
+    obs, citations, _ = run_dc41a66da621_fixtures
+    nbp_claims = [
+        {
+            "indicator_code": "PL_NBP_REFERENCE_RATE",
+            "observation_id": "OBS_NBP_RATE_375",
+            "value_decimal": "3.75",
+            "unit_code": "PCT",
+            "period_start": "2026-03-05",
+            "period_end": "2026-03-05",
+            "citation_idx": 7,
+        }
+    ]
+    candidate = {
+        "claims": nbp_claims,
+        "sections": {
+            "1": "W obliczu stabilizacji stopy bezrobocia rejestrowanego, stopa referencyjna NBP wynosi 3.75% [7].",
+            "2": "Ryzyka makroekonomiczne.",
+            "3": "- **Kredyty i Raty:** Bez zmian.\n- **Ceny i Zakupy:** Stabilnie.\n- **Praca i Zarobki:** Dobra sytuacja.",
+            "4": "Przedsiębiorcy planują inwestycje.",
+            "5": "Ocena ogólna stabilna.",
+        },
+    }
+    parsed = _run_validation(evaluator, json.dumps(candidate), citations, obs)
+    assert parsed is not None
+
+
+def test_run_dc41a66da621_inverted_footnotes_single_sentence_rejected(run_dc41a66da621_fixtures):
+    """Odwrócone przypisy w jednym zdaniu (bezrobocie z [7], NBP z [5]) muszą zostać bezwzględnie odrzucone."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa bezrobocia rejestrowanego wynosi 5.8% [7], a stopa referencyjna NBP wynosi 3.75% [5].",
+            "2": "Ryzyka.",
+            "3": "- **Kredyty i Raty:** K.\n- **Ceny i Zakupy:** C.\n- **Praca i Zarobki:** P.",
+            "4": "Przedsiębiorcy.",
+            "5": "Podsumowanie.",
+        },
+    }
+    with pytest.raises(ValueError, match="Niepoprawne powiązanie przypisów ze źródłami"):
+        _run_validation(evaluator, json.dumps(candidate), citations, obs)
+
+
+def test_run_dc41a66da621_inverted_footnotes_separate_sentences_rejected(run_dc41a66da621_fixtures):
+    """Odwrócone przypisy w osobnych zdaniach muszą zostać bezwzględnie odrzucone."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa bezrobocia rejestrowanego wynosi 5.8% [7]. Stopa referencyjna NBP wynosi 3.75% [5].",
+            "2": "Ryzyka.",
+            "3": "- **Kredyty i Raty:** K.\n- **Ceny i Zakupy:** C.\n- **Praca i Zarobki:** P.",
+            "4": "Przedsiębiorcy.",
+            "5": "Podsumowanie.",
+        },
+    }
+    with pytest.raises(ValueError, match="Niepoprawne powiązanie przypisów ze źródłami"):
+        _run_validation(evaluator, json.dumps(candidate), citations, obs)
+
+
+def test_run_dc41a66da621_swapped_indicator_context_in_text_rejected(run_dc41a66da621_fixtures):
+    """Przypisanie stopy NBP 3.75% do opisu bezrobocia w tekście musi zostać odrzucone przez walidator."""
+    evaluator = EconomyEvaluator()
+    obs, citations, claims = run_dc41a66da621_fixtures
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": "Stopa bezrobocia rejestrowanego wynosi 3.75% [7], a stopa referencyjna NBP wynosi 5.8% [5].",
+            "2": "Ryzyka.",
+            "3": "- **Kredyty i Raty:** K.\n- **Ceny i Zakupy:** C.\n- **Praca i Zarobki:** P.",
+            "4": "Przedsiębiorcy.",
+            "5": "Podsumowanie.",
+        },
+    }
+    with pytest.raises(ValueError, match="Niepoprawne powiązanie przypisów ze źródłami"):
+        _run_validation(evaluator, json.dumps(candidate), citations, obs)
+
+
+def test_run_dc41a66da621_predicate_false_claim_rejected(run_dc41a66da621_fixtures):
+    """Liczba na początku zdania z fałszywym orzeczeniem ('3.75% [7] to bezrobocie rejestrowane') musi zostać odrzucona."""
+    evaluator = EconomyEvaluator()
+    obs, citations, _ = run_dc41a66da621_fixtures
+    nbp_claims = [
+        {
+            "indicator_code": "PL_NBP_REFERENCE_RATE",
+            "observation_id": "OBS_NBP_RATE_375",
+            "value_decimal": "3.75",
+            "unit_code": "PCT",
+            "period_start": "2026-03-05",
+            "period_end": "2026-03-05",
+            "citation_idx": 7,
+        }
+    ]
+    candidate = {
+        "claims": nbp_claims,
+        "sections": {
+            "1": "3.75% [7] to stopa bezrobocia rejestrowanego w Polsce.",
+            "2": "Ryzyka.",
+            "3": "- **Kredyty i Raty:** K.\n- **Ceny i Zakupy:** C.\n- **Praca i Zarobki:** P.",
+            "4": "Przedsiębiorcy.",
+            "5": "Podsumowanie.",
+        },
+    }
+    with pytest.raises(ValueError, match="Niepoprawne powiązanie przypisów ze źródłami"):
+        _run_validation(evaluator, json.dumps(candidate), citations, obs)
