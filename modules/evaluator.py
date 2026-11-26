@@ -384,14 +384,20 @@ class EconomyEvaluator:
         "chronological_context": chronological_context,
     }
 
-    llm_gpt = ChatOpenAI(
-        model=config.DEFAULT_OPENAI_MODEL,
-        api_key=config.OPENAI_API_KEY,
-        streaming=True,
-        callbacks=[StreamingStdOutCallbackHandler()],
-        temperature=0.2,
-        model_kwargs={"response_format": {"type": "json_object"}},
-    )
+    model_name = getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", "gpt-6-sol"))
+    llm_kwargs = {
+        "model": model_name,
+        "api_key": config.OPENAI_API_KEY,
+        "streaming": True,
+        "callbacks": [StreamingStdOutCallbackHandler()],
+        "model_kwargs": {"response_format": {"type": "json_object"}},
+    }
+    # Modele wnioskujące / reasoning (np. gpt-6-sol, gpt-6-astra, o1, o3, etc.)
+    # nie obsługują parametru temperature (zwracają HTTP 400).
+    # Przekazujemy temperature wyłącznie dla tradycyjnych modeli (np. gpt-4o).
+    if not any(r in model_name.lower() for r in ("sol", "astra", "luna", "o1", "o3", "o4")):
+        llm_kwargs["temperature"] = 0.2
+    llm_gpt = ChatOpenAI(**llm_kwargs)
     chain = prompt | llm_gpt | StrOutputParser()
     return chain.invoke(inputs)
 
@@ -764,7 +770,7 @@ class EconomyEvaluator:
           run_id=run_id,
           function="gpt_synthesis",
           stage="START",
-          input_summary=f"country={country}, model={getattr(config, 'DEFAULT_OPENAI_MODEL', 'unknown')}",
+          input_summary=f"country={country}, model={getattr(config, 'OPENAI_MODEL', getattr(config, 'DEFAULT_OPENAI_MODEL', 'unknown'))}",
       )
     try:
       candidate = self._run_llm_synthesis(
