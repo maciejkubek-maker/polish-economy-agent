@@ -1,6 +1,6 @@
 # Rejestr decyzji technicznych — Antigravity → ChatGPT → właściciel
 
-Antigravity aktualizuje ten plik na branchu zadania, publikuje commit i wskazuje PR. ChatGPT analizuje zgłoszenia po otrzymaniu polecenia właściciela. **Brak automatycznego przesyłania wiadomości między agentami.**
+Agent aktualizuje ten plik na `main`, publikuje commit i przekazuje właścicielowi jego link. ChatGPT analizuje zgłoszenia po otrzymaniu polecenia właściciela.
 
 ## Wymagany szablon nowego zgłoszenia
 
@@ -13,7 +13,7 @@ Antigravity aktualizuje ten plik na branchu zadania, publikuje commit i wskazuje
 - **Opcja B:** ...; ryzyko ...
 - **Rekomendacja agenta:** ...; dlaczego ...
 - **Wpływ na kod / dane / bezpieczeństwo:** ...
-- **Linki do commitów, testów i PR:** ...
+- **Linki do commitów i dowodów weryfikacji:** ...
 - **Decyzja ChatGPT (propozycja):** do uzupełnienia po review
 - **Akceptacja właściciela:** do uzupełnienia
 - **Status po decyzji:** `ACCEPTED | REJECTED | DEFERRED`

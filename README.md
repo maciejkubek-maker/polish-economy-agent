@@ -25,6 +25,12 @@
 
 ---
 
+## Agent Git workflow / Zasady Git dla agentów
+
+Agents work directly on `main` in the existing worktree. Run the required checks before committing and publish with `git push origin main`. Creating branches, pull requests or extra worktrees, working with a detached HEAD and force-pushing are prohibited. Report a worktree conflict if you cannot access `main`. [Full policy](AGENTS.md)
+
+Agenci pracują bezpośrednio na `main` w istniejącym drzewie roboczym. Po wymaganej weryfikacji commitują zmiany i publikują je poleceniem `git push origin main`. Zakazane jest tworzenie gałęzi, pull requestów lub dodatkowych drzew roboczych, praca w stanie detached HEAD i wymuszony push. Gdy dostęp do `main` blokuje inne drzewo robocze, agent zgłasza konflikt. [Pełna polityka](AGENTS.md)
+
 ## Language / Język
 
 - [English](#english)

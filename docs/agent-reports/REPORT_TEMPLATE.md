@@ -1,10 +1,9 @@
 # TASK-XX — raport Antigravity / Codex
 
-**Status:** `DONE | PARTIAL | BLOCKED`  
-**Branch:** `branch-name`  
-**Commit SHA:** `pełny-sha-lub-NOT_PUBLISHED`  
-**PR:** `https://github.com/.../pull/N` lub `NONE`  
-**Data:** `YYYY-MM-DD`
+- Status `DONE | PARTIAL | BLOCKED`
+- Gałąź `main`
+- Commit SHA `pełny-sha-lub-NOT_PUBLISHED`
+- Data `YYYY-MM-DD`
 
 ## Co wykonałem
 - [konkretna zmiana / rezultat; bez deklaracji niepotwierdzonych]
@@ -37,10 +36,10 @@
 ```json
 {
   "task_id": "TASK-XX",
-  "status": "READY_FOR_REVIEW",
-  "branch": "...",
+  "status": "DONE",
+  "branch": "main",
   "commit_sha": "...",
-  "pull_request": "...",
+  "commit_url": "...",
   "tests": {"status": "PASSED", "passed": 0, "failed": 0},
   "risks": [],
   "requires_decision": []

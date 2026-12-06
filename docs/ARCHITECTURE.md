@@ -35,4 +35,4 @@ flowchart TD
 - Gdy model nie działa: raport oparty na danych może nadal pokazać sekcje faktograficzne bez wymyślonej interpretacji.
 
 ## Zakres iteracji
-Najpierw bezpieczeństwo, potem model danych, migracja, pozyskiwanie API oraz Tavily, walidacja, analiza i prezentacja. Nie wdrażać wszystkich warstw w jednym PR.
+Najpierw bezpieczeństwo, potem model danych, migracja, pozyskiwanie API oraz Tavily, walidacja, analiza i prezentacja. Wdrażaj każdą warstwę jako osobne zadanie na `main`.

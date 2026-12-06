@@ -22,4 +22,4 @@ Statusy: **ACCEPTED** — ustalone wspólnie; **PROPOSED** — do potwierdzenia;
 6. Gdzie działa docelowa aplikacja: lokalnie, serwer VPS, usługa chmurowa? Wpływa to na trwałość SQLite i harmonogram odświeżania.
 
 ## Reguła zmian decyzji
-Zmiana architektury wymaga aktualizacji niniejszego dokumentu wraz z motywacją, datą i PR. Nie zmieniać statusu OPEN/PROPOSED na ACCEPTED bez uzgodnienia z właścicielem.
+Zmianę architektury udokumentuj w tym rejestrze wraz z uzasadnieniem i datą. Opublikuj aktualizację razem ze zmianą na `main`. Zmiana statusu z `OPEN` lub `PROPOSED` na `ACCEPTED` wymaga uzgodnienia z właścicielem.

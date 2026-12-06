@@ -1,7 +1,8 @@
-# Quality gates — definicja gotowości PR
+# Quality gates — definicja gotowości do publikacji
 
 ## Gate A: kod i proces
-- [ ] PR do właściwej bazy, na osobnym branchu, bez nieplanowanych plików.
+- [ ] Zmiana jest na `main` w istniejącym drzewie roboczym. Zakres commita odpowiada zadaniu.
+- [ ] Weryfikacja poprzedza commit i publikację przez `git push origin main`. [Polityka Git](../AGENTS.md)
 - [ ] Zmiana ma wąski zakres i opis ryzyk, kompatybilności oraz rollback.
 - [ ] Brak sekretów, `.env`, backupów SQLite, danych wrażliwych lub raportów ze ścieżkami lokalnymi.
 - [ ] Uruchomiono testy offline albo wyraźnie oznaczono `NOT_RUN` i wyjaśniono przyczynę.

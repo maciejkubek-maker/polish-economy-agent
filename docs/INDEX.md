@@ -3,8 +3,8 @@
 Ten zestaw dokumentacji opisuje uzgodnione reguły współpracy oraz plan refaktoryzacji. Projekty techniczne oznaczone jako PROPOSED wymagają zatwierdzenia przed implementacją.
 
 ## Przeczytaj w tej kolejności
-1. [`../AGENTS.md`](../AGENTS.md) — reguły pracy Codexa.
-2. [`PR_01_REVIEW.md`](PR_01_REVIEW.md) — przegląd Draft PR i ostrzeżenia.
+1. [`../AGENTS.md`](../AGENTS.md) — obowiązujące reguły pracy i publikowania na `main`.
+2. [`PR_01_REVIEW.md`](PR_01_REVIEW.md) — historyczny przegląd i ostrzeżenia z czasu PR #1.
 3. [`DECISIONS.md`](DECISIONS.md) — uzgodnione decyzje i otwarte pytania.
 4. [`ARCHITECTURE.md`](ARCHITECTURE.md) — architektura docelowa.
 5. [`DATA_CONTRACT.md`](DATA_CONTRACT.md) — projekt modelu danych i migracji.
@@ -13,10 +13,12 @@ Ten zestaw dokumentacji opisuje uzgodnione reguły współpracy oraz plan refakt
 8. [`QUALITY_GATES.md`](QUALITY_GATES.md) — testy, bezpieczeństwo i akceptacja.
 9. [`MIGRATION.md`](MIGRATION.md) — bezstratna migracja SQLite.
 
-## Zadania
-- [`../tasks/TASK_02_SECURITY.md`](../tasks/TASK_02_SECURITY.md) — następne zadanie wykonawcze po review PR #1.
+## Archiwalne specyfikacje zadań
+
+Specyfikacje, dawny szablon zadania i raporty zachowują kontekst historyczny. Obowiązujący proces Git dla nowych zadań jest opisany w `AGENTS.md`.
+
+- [`../tasks/TASK_02_SECURITY.md`](../tasks/TASK_02_SECURITY.md) — specyfikacja zabezpieczenia renderowania.
 - [`../tasks/TASK_03_SCHEMA_DESIGN.md`](../tasks/TASK_03_SCHEMA_DESIGN.md) — projekt techniczny bez migracji.
-- [`../templates/TASK_TEMPLATE.md`](../templates/TASK_TEMPLATE.md) — szablon następnych zadań.
 
 ## Fakty bazowe
 - Repo: https://github.com/maciejkubek-maker/polish-economy-agent
