@@ -21,12 +21,15 @@ class CountrySourcesResponse(BaseModel):
 
 class PolishEconomySourceChecker:
 
-  def __init__(self, model_name: str = config.DEFAULT_OPENAI_MODEL):
-    self.llm = ChatOpenAI(
-        model=model_name,
-        api_key=config.OPENAI_API_KEY,
-        temperature=0.1,
-    )
+  def __init__(self, model_name: str = None):
+    selected_model = model_name or getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", "gpt-6-sol"))
+    llm_kwargs = {
+        "model": selected_model,
+        "api_key": config.OPENAI_API_KEY,
+    }
+    if not any(r in selected_model.lower() for r in ("sol", "astra", "luna", "o1", "o3", "o4")):
+        llm_kwargs["temperature"] = 0.1
+    self.llm = ChatOpenAI(**llm_kwargs)
     self.structured_llm = self.llm.with_structured_output(
         CountrySourcesResponse
     )
