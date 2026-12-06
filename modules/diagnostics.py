@@ -238,7 +238,7 @@ def base_run_summary(*, run_id: str, offline_mode: bool) -> dict[str, Any]:
         "run_id": run_id,
         "pipeline_status": "STARTED",
         "offline_mode": offline_mode,
-        "model": getattr(config, "DEFAULT_OPENAI_MODEL", None),
+        "model": getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", None)),
         "gpt_attempted": False,
         "generation_mode": "OFFLINE_DEMO" if offline_mode else None,
         "fallback_reason": None,

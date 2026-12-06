@@ -8,11 +8,14 @@ class OpenAIDataFetcher:
 
   def __init__(self, agent_name: str = "GPTAgent"):
     self.agent_name = agent_name
-    self.llm = ChatOpenAI(
-        model=config.DEFAULT_OPENAI_MODEL,
-        api_key=config.OPENAI_API_KEY,
-        temperature=0.1,
-    )
+    model_name = getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", "gpt-6-sol"))
+    llm_kwargs = {
+        "model": model_name,
+        "api_key": config.OPENAI_API_KEY,
+    }
+    if not any(r in model_name.lower() for r in ("sol", "astra", "luna", "o1", "o3", "o4")):
+        llm_kwargs["temperature"] = 0.1
+    self.llm = ChatOpenAI(**llm_kwargs)
     self.db = EconomyDatabase()
 
   def fetch_and_store_indicators(self, country: str, web_results: str):

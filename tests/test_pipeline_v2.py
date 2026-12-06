@@ -704,10 +704,14 @@ def test_gpt_report_uses_gpt4o_with_terminal_streaming(monkeypatch):
     )
 
     assert report == "poprawny raport GPT"
-    assert captured["model"] == "gpt-4o"
+    expected_model = getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", "gpt-6-sol"))
+    assert captured["model"] == expected_model
     assert captured["streaming"] is True
     assert len(captured["callbacks"]) == 1
-    assert captured["temperature"] == 0.2
+    if not any(r in expected_model.lower() for r in ("sol", "astra", "luna", "o1", "o3", "o4")):
+        assert captured["temperature"] == 0.2
+    else:
+        assert "temperature" not in captured
 
 
 def test_gpt_api_error_in_live_mode_fails_safely_without_fallback(temp_v2_db, monkeypatch, tmp_path):
