@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import csv
 from datetime import datetime, timezone
 import json
 import logging
@@ -10,6 +11,8 @@ from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import time
 from typing import Any, Iterable, Mapping, Optional
 
@@ -50,6 +53,13 @@ _SECRET_PATTERNS = (
     re.compile(r"\btvly-[A-Za-z0-9_-]{8,}\b", re.IGNORECASE),
     re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"),
 )
+_SNAPSHOT_SECRET_FIELDS = frozenset({
+    "authorization", "api_key", "apikey", "access_token", "token", "secret", "password",
+})
+_SNAPSHOT_JSON_SECRET = re.compile(
+    r'(?i)("(?:authorization|api[_-]?key|access[_-]?token|token|secret|password)"\s*:\s*)"(?:[^"\\]|\\.)*"'
+)
+_SNAPSHOT_URL_CREDENTIALS = re.compile(r"(?i)(https?://)[^/\s\"@]+@")
 _NAMED_SECRET_PATTERN = re.compile(
     r"(?i)(\b(?:authorization|api[_-]?key|access[_-]?token|token|secret|password)"
     r"\s*[:=]\s*)(?:bearer\s+)?(?:['\"])?[^\s,;}'\"]+"
@@ -96,6 +106,48 @@ def _sanitize_json(value: Any) -> Any:
     return value
 
 
+def _redact_snapshot(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            _redact_snapshot(str(key)): (
+                "[REDACTED]" if str(key).lower().replace("-", "_") in _SNAPSHOT_SECRET_FIELDS
+                else _redact_snapshot(item)
+            ) for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [_redact_snapshot(item) for item in value]
+    if not isinstance(value, str):
+        return value
+    extra_secrets = [os.getenv(name) for name in ("LANGSMITH_API_KEY", "LANGCHAIN_API_KEY")]
+    for secret in [*_configured_secrets(), *(item for item in extra_secrets if item)]:
+        value = value.replace(secret, "[REDACTED]")
+    for pattern in _SECRET_PATTERNS:
+        value = pattern.sub("[REDACTED]", value)
+    value = _SNAPSHOT_JSON_SECRET.sub(r'\1"[REDACTED]"', value)
+    value = _SNAPSHOT_URL_CREDENTIALS.sub(r"\1[REDACTED]@", value)
+    return _NAMED_SECRET_PATTERN.sub(r"\1[REDACTED]", value)
+
+
+def _restrict_snapshot_directory(directory: Path) -> None:
+    if directory.is_symlink():
+        raise OSError("Diagnostics directory must not be a symlink")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if os.name == "nt":
+        try:
+            identity = subprocess.check_output(["whoami", "/user", "/fo", "csv", "/nh"], text=True)
+            sid = next(csv.reader(identity.splitlines()))[1]
+            if not re.fullmatch(r"S-\d+(?:-\d+)+", sid):
+                raise ValueError("Invalid user SID")
+            subprocess.run(
+                ["icacls", str(directory), "/inheritance:r", "/grant:r", f"*{sid}:(OI)(CI)F"],
+                check=True, capture_output=True,
+            )
+        except (subprocess.SubprocessError, ValueError, IndexError, StopIteration) as error:
+            raise OSError("Cannot restrict diagnostics directory ACL") from error
+    else:
+        directory.chmod(0o700)
+
+
 class _RedactingFormatter(logging.Formatter):
     converter = time.gmtime
 
@@ -140,6 +192,26 @@ class PipelineDiagnostics:
             json.dump(payload, stream, ensure_ascii=False, indent=2, sort_keys=True)
             stream.write("\n")
         os.replace(temporary_path, self.summary_path)
+
+    def write_rejected_candidate(self, run_id: str, snapshot: Mapping[str, Any]) -> Path:
+        if not re.fullmatch(r"RUN_[A-Za-z0-9_-]+", run_id):
+            raise OSError("Invalid run ID for diagnostics")
+        directory = self.log_dir.parent / "diagnostics" if self.log_dir.name == "logs" else self.log_dir / "diagnostics"
+        _restrict_snapshot_directory(directory)
+        path = directory / f"{run_id}.json"
+        temporary_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as stream:
+                temporary_path = Path(stream.name)
+                json.dump(_redact_snapshot(snapshot), stream, ensure_ascii=False, indent=2, allow_nan=False)
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
+        return path
 
     def record_step(
         self,

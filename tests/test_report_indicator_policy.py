@@ -220,6 +220,7 @@ def test_8_validator_wage_and_employment_aliases_and_geographic_isolation():
     assert EconomyEvaluator._are_indicators_compatible("PL_HICP_YOY", "EU_HICP_YOY") is False
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_9_end_to_end_offline_pipeline_with_policy_and_no_duplicate_headers(tmp_path, monkeypatch):
     """9. End-to-end test z mockiem GPT symulujący pełne przejście od bazy SQLite przez walidator do renderera HTML."""
     storage = SQLiteV2Storage(db_path=str(tmp_path / "policy_e2e.db"))

@@ -53,6 +53,7 @@ instance/test_*.db
 
 # Local pipeline diagnostics
 instance/logs/
+instance/diagnostics/
 
 # OS
 .DS_Store

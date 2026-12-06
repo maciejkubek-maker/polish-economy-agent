@@ -511,6 +511,7 @@ def test_derived_calculation_archival_cpi_properly_qualified_passes():
     )
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_full_e2e_real_rate_pipeline_mock_sqlite_flask(tmp_path, monkeypatch):
     """Pełny test E2E na izolowanej bazie SQLite bez zewnętrznych płatnych API:
     Ingestion -> Storage v2 -> GPT-mock -> Evaluator / Walidator -> Zapis Raportu -> Generowanie HTML -> Flask Endpoint.

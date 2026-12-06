@@ -85,6 +85,7 @@ def _read_summary(tmp_path):
     return json.loads((tmp_path / "logs" / "last_run.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_diagnostics_record_validated_gpt_success(tmp_path, monkeypatch):
     evaluator = EconomyEvaluator()
     monkeypatch.setattr(evaluator, "_run_llm_synthesis", lambda *args, **kwargs: _valid_gpt_report())
@@ -99,6 +100,7 @@ def test_diagnostics_record_validated_gpt_success(tmp_path, monkeypatch):
     assert (tmp_path / "logs" / "agent.log").exists()
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_diagnostics_distinguish_gpt_api_error(tmp_path, monkeypatch):
     evaluator = EconomyEvaluator()
     monkeypatch.setattr(
@@ -119,6 +121,7 @@ def test_diagnostics_distinguish_gpt_api_error(tmp_path, monkeypatch):
     assert summary["fallback_reason"] == "Błąd API GPT: RuntimeError: quota exceeded"
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_diagnostics_distinguish_gpt_validation_rejection(tmp_path, monkeypatch):
     evaluator = EconomyEvaluator()
     monkeypatch.setattr(evaluator, "_run_llm_synthesis", lambda *args, **kwargs: "invalid report")
@@ -236,6 +239,7 @@ def test_diagnostics_redact_secrets_headers_and_model_content(tmp_path, monkeypa
     assert "[REDACTED]" in combined
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_validator_rejects_mismatched_footnote_attribution(tmp_path, monkeypatch):
     """Walidator odrzuca raport, gdy model przypisuje liczbę do niewłaściwego źródła."""
     evaluator = EconomyEvaluator()
@@ -319,6 +323,7 @@ def test_validator_rejects_mismatched_footnote_attribution(tmp_path, monkeypatch
     assert "5.75%" in summary["fallback_reason"]
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_validator_rejects_unverified_tavily_numbers(tmp_path, monkeypatch):
     """Wartości z Tavily nie mogą być automatycznie traktowane jako oficjalne zweryfikowane obserwacje."""
     evaluator = EconomyEvaluator()
@@ -423,6 +428,7 @@ Brak.
     assert "https://api-dbw.stat.gov.pl/api/1.1.0/exact-endpoint-test" in err
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_pipeline_steps_jsonl_records_structured_events(tmp_path, monkeypatch):
     """steps.jsonl zawiera rekordy START i END dla kluczowych etapów potoku z kompletnymi polami."""
     storage = SQLiteV2Storage(db_path=str(tmp_path / "steps_test.db"))
@@ -500,6 +506,7 @@ def test_pipeline_steps_jsonl_records_structured_events(tmp_path, monkeypatch):
         assert r["duration_ms"] >= 0.0
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_pipeline_steps_jsonl_records_error_events(tmp_path, monkeypatch):
     """steps.jsonl rejestruje etap ERROR z kodem błędu i przyczyną przy odrzuceniu przez walidator."""
     evaluator = EconomyEvaluator()
@@ -520,6 +527,7 @@ def test_pipeline_steps_jsonl_records_error_events(tmp_path, monkeypatch):
     assert err_rec["duration_ms"] >= 0.0
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_validator_diagnostics_logged_to_run_log_file(tmp_path, monkeypatch):
     """Diagnostyka walidatora (ostrzeżenia i sukces) trafia do agent.log z run_id danego przebiegu."""
     evaluator = EconomyEvaluator()
@@ -551,6 +559,7 @@ def test_validator_diagnostics_logged_to_run_log_file(tmp_path, monkeypatch):
     assert "Validator passed: structure, footnotes, direct URLs and numbers verified" in log_content_after
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_last_run_json_updated_at_pipeline_start(tmp_path, monkeypatch):
     """last_run.json jest tworzony/aktualizowany już przy rozpoczęciu przebiegu (status STARTED)."""
     evaluator = EconomyEvaluator()
@@ -581,6 +590,7 @@ def test_last_run_json_updated_at_pipeline_start(tmp_path, monkeypatch):
     assert final_summary["run_id"] == result.run_id
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_steps_jsonl_redacts_secrets(tmp_path, monkeypatch):
     """steps.jsonl redaguje sekrety z pól input_summary, output_summary i error_message."""
     secret = "sk-test-secret-key-1234567890"

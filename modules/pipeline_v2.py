@@ -18,10 +18,14 @@ import json
 import re
 import logging
 import os
+import shutil
+from threading import Lock
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
+
+_REPORT_PUBLICATION_LOCK = Lock()
 
 import config
 from modules.connectors.base import (
@@ -709,6 +713,10 @@ class MacroPipelineV2:
             input_summary=f"report_id={report_id}, snapshot_hash={snap_hash[:8]}",
         )
         report_saved_in_db = False
+        published = False
+        html_replaced = False
+        previous_html_path = None
+        _REPORT_PUBLICATION_LOCK.acquire()
         try:
             # Krok A: Zapis raportu do SQLite ze statusem PENDING (nieopublikowany)
             self.db.save_report(
@@ -736,7 +744,11 @@ class MacroPipelineV2:
             # Krok B: Atomowa podmiana pliku HTML na docelową ścieżkę
             if output_html_path and temp_html_path:
                 try:
+                    if os.path.exists(output_html_path):
+                        previous_html_path = f"{output_html_path}.previous.{uuid.uuid4().hex}"
+                        shutil.copy2(output_html_path, previous_html_path)
                     os.replace(temp_html_path, output_html_path)
+                    html_replaced = True
                     dur_html = (time.perf_counter() - t0_html) * 1000.0
                     self.diagnostics.record_step(
                         run_id=run_id,
@@ -795,12 +807,31 @@ class MacroPipelineV2:
                     os.remove(temp_html_path)
                 except Exception:
                     pass
-            if output_html_path and os.path.exists(output_html_path):
+            if html_replaced:
                 try:
-                    os.remove(output_html_path)
-                except Exception:
-                    pass
+                    if previous_html_path:
+                        os.replace(previous_html_path, output_html_path)
+                    else:
+                        Path(output_html_path).unlink(missing_ok=True)
+                    html_replaced = False
+                except OSError as restore_error:
+                    self.diagnostics.event(
+                        logging.ERROR, f"Failed to restore prior HTML: {safe_error_message(restore_error)}",
+                        run_id=run_id,
+                    )
             raise
+        finally:
+            try:
+                # Keep the backup when a failed publication could not restore it.
+                if previous_html_path and (published or not html_replaced):
+                    Path(previous_html_path).unlink(missing_ok=True)
+            except OSError as cleanup_error:
+                self.diagnostics.event(
+                    logging.WARNING, f"Failed to remove HTML backup: {safe_error_message(cleanup_error)}",
+                    run_id=run_id,
+                )
+            finally:
+                _REPORT_PUBLICATION_LOCK.release()
 
         return report_id, report_markdown, report_html
 

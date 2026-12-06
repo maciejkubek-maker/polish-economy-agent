@@ -73,6 +73,45 @@ class PolicyReportPlan:
 class ReportIndicatorPolicy:
     """Implementuje formalną politykę doboru i kolejności wskaźników w raporcie gospodarczym."""
 
+    @staticmethod
+    def max_lag_days(is_quarterly, is_daily):
+        return 210 if is_quarterly else 14 if is_daily else 105
+
+    @classmethod
+    def fact_freshness(cls, fact, as_of, registry):
+        if fact.frequency == "ANNUAL":
+            return ", roczna baza odniesienia"
+        lag = (as_of - fact.period_end).days
+        references = ("PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF", "PL_INTEREST_RATE_REFERENCE")
+        if fact.indicator_code in references:
+            has_newer = any(other.indicator_code in references and other.period_start > fact.period_start
+                            for other in registry.values())
+            return (", obowiązująca decyzja RPP" if not has_newer and (fact.effective or lag <= 90)
+                    else ", decyzja archiwalna")
+        if lag > cls.max_lag_days(fact.frequency == "QUARTERLY", fact.frequency == "DAILY"):
+            return ", odczyt archiwalny"
+        return ""
+
+    @staticmethod
+    def fact_requirements(plan):
+        """Select anchors for the report. Missing anchors are rendered by Python."""
+        selected = {
+            entry.indicator_code: entry.observation["observation_id"]
+            for entries in (plan.core_indicators, plan.context_indicators, plan.auxiliary_indicators)
+            for entry in entries if entry.observation is not None
+        }
+        return {
+            section: tuple((code, selected.get(code)) for code in codes)
+            for section, codes in {
+                "1": ("PL_GDP_YOY", "PL_GDP_QOQ", "PL_HICP_YOY", "PL_UNEMPLOYMENT_LFS_RATE"),
+                "4": ("PL_FX_EUR_PLN", "PL_FX_USD_PLN"),
+                "5": ("PL_GDP_YOY",),
+                "credits": ("PL_NBP_REFERENCE_RATE",),
+                "prices": ("PL_CPI_YOY",),
+                "employment": ("PL_UNEMPLOYMENT_REGISTERED_RATE",),
+            }.items()
+        }
+
     # 1. Obowiązkowe definicje i reguły priorytetów
     CORE_INDICATORS_DEF = [
         {
@@ -108,7 +147,7 @@ class ReportIndicatorPolicy:
         {
             "code": "PL_NBP_REFERENCE_RATE",
             "name_pl": "Stopa referencyjna NBP",
-            "aliases": ["PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF"],
+            "aliases": ["PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF", "PL_INTEREST_RATE_REFERENCE"],
             "rank": 4,
             "domain": "MONETARY_POLICY",
             "expected_frequency": "IRREGULAR",
@@ -222,11 +261,13 @@ class ReportIndicatorPolicy:
             if c:
                 obs_candidates.setdefault(c, []).append(o)
 
-        citation_by_code: Dict[str, int] = {}
+        citation_by_id: Dict[str, int] = {}
+        legacy_citation_by_code: Dict[str, int] = {}
         for c in citations:
-            ind = c.get("indicator_code")
-            if ind and "idx" in c:
-                citation_by_code[ind] = int(c["idx"])
+            if c.get("observation_id") and "idx" in c:
+                citation_by_id[c["observation_id"]] = int(c["idx"])
+            elif c.get("indicator_code") and "idx" in c:
+                legacy_citation_by_code[c["indicator_code"]] = int(c["idx"])
 
         def _find_obs(aliases: List[str]) -> Tuple[Optional[Dict[str, Any]], Optional[int]]:
             candidates: List[Dict[str, Any]] = []
@@ -244,7 +285,9 @@ class ReportIndicatorPolicy:
                 return (freq_score, p_end, p_start)
 
             best_obs = max(candidates, key=_rank_obs)
-            c_idx = citation_by_code.get(best_obs.get("indicator_code", ""))
+            c_idx = citation_by_id.get(best_obs.get("observation_id"))
+            if not citation_by_id:
+                c_idx = legacy_citation_by_code.get(best_obs.get("indicator_code"))
             return best_obs, c_idx
 
         def _evaluate_item(item_def: Dict[str, Any], priority: IndicatorPriority) -> EvaluatedIndicator:
@@ -394,17 +437,7 @@ class ReportIndicatorPolicy:
             )
             is_daily = freq in ("DAILY", "DZIENNA") or "FX" in code
 
-            if is_quarterly:
-                # Kwartalny cykl publikacji PKB: odczyt kwartalny pojawia się z naturalnym opóźnieniem
-                # 45-90 dni po kwartale i pozostaje najnowszym oficjalnym odczytem przez kolejne 90 dni.
-                # Najnowszy odczyt kwartalny pozostaje bieżącym oficjalnym punktem odniesienia do 210 dni.
-                max_lag_days = 210
-            elif is_daily:
-                max_lag_days = 14
-            else:
-                # Miesięczny cykl publikacji (CPI, bezrobocie rejestrowane, płace, zatrudnienie):
-                # publikacja w T+1, naturalne okno aktualności do 105 dni (~3.5 miesiąca).
-                max_lag_days = 105
+            max_lag_days = cls.max_lag_days(is_quarterly, is_daily)
 
             is_archival = lag_days > max_lag_days
             freshness = FreshnessStatus.ARCHIVAL if is_archival else FreshnessStatus.CURRENT
