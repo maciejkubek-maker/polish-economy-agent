@@ -4,6 +4,8 @@ from calendar import monthrange
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, InvalidOperation, localcontext
+from hashlib import sha256
+from itertools import combinations
 import json
 import re
 from types import MappingProxyType
@@ -14,6 +16,7 @@ from modules.storage_v2 import DEFAULT_INDICATOR_CATALOG, DEFAULT_UNITS
 
 VERSION = "fact-first-v3"
 PROFESSIONAL_VERSION = "fact-first-v4"
+LIVE_VERSION = "fact-first-v5"
 REPORT_METADATA_PREFIX = "FACT-FIRST-REPORT "
 MONTHS = ("styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
           "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień")
@@ -61,8 +64,9 @@ ANALYSIS_RULES = {
 
 
 class FactValidationError(ValueError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, *, details=None):
         self.code = code
+        self.details = details or {}
         super().__init__(f"{code}: {message}")
 
 
@@ -92,6 +96,15 @@ class Fact:
         if self.indicator_code in REFERENCES:
             return "Stopa referencyjna NBP"
         return CATALOG[self.indicator_code][0]
+
+
+@dataclass(frozen=True)
+class ApprovedAnalysis:
+    analysis_id: str
+    rule: str
+    fact_ids: tuple[str, ...]
+    text: str
+    citations: tuple[int, ...]
 
 
 def _require(condition, code, message):
@@ -198,15 +211,27 @@ def build_fact_registry(observations, citations, *, run_id, as_of):
     return MappingProxyType(facts)
 
 
-def build_derived_facts(registry, *, as_of):
+def build_derived_facts(registry, *, as_of, legacy=False):
     def latest(codes):
         return max((f for f in registry.values() if f.indicator_code in codes and f.country_code == "PL"),
                    key=lambda f: (f.period_end, f.period_start, f.fact_id), default=None)
 
-    ref = latest(REFERENCES)
     cpi = latest(("PL_CPI_YOY",))
-    if (not ref or not cpi or not 0 <= (as_of - cpi.period_end).days <= 90
-            or ref.period_end > as_of or abs((ref.period_end - cpi.period_end).days) > 90):
+    if legacy:
+        ref = latest(REFERENCES)
+    else:
+        effective = [fact for fact in registry.values()
+                     if fact.indicator_code in REFERENCES and fact.country_code == "PL"
+                     and ReportIndicatorPolicy.fact_status(fact, as_of, registry) == FreshnessStatus.EFFECTIVE]
+        if len({fact.value_decimal for fact in effective}) > 1:
+            raise FactValidationError("CONFLICTING_POLICY_RATES", "Sprzeczne obowiązujące stopy NBP.")
+        ref = max(effective, key=lambda fact: (fact.period_start, fact.fact_id), default=None)
+    if not ref or not cpi or not 0 <= (as_of - cpi.period_end).days <= 90 or ref.period_end > as_of:
+        return MappingProxyType({})
+    if legacy:
+        if abs((ref.period_end - cpi.period_end).days) > 90:
+            return MappingProxyType({})
+    elif (not _recent(cpi, as_of, registry) or ref.run_id != cpi.run_id or not ref.citations or not cpi.citations):
         return MappingProxyType({})
     fact_id = "DERIVED_PL_REAL_INTEREST_RATE"
     with localcontext() as context:
@@ -264,11 +289,7 @@ def _validate_analysis(text, facts):
         )
     elif len(facts) == 2 and rule in ("higher", "lower", "cpi_disinflation", "registered_unemployment_higher"):
         older, newer = sorted(facts, key=lambda f: f.period_start)
-        comparable = (older.indicator_code == newer.indicator_code and older.country_code == newer.country_code
-                      and older.frequency == newer.frequency and older.unit_code == newer.unit_code
-                      and older.source_id == newer.source_id and not older.input_ids and not newer.input_ids
-                      and older.period_end < newer.period_start)
-        if comparable:
+        if not _comparison_failure(older, newer, consecutive=False):
             if rule == "cpi_disinflation":
                 valid = newer.indicator_code == "PL_CPI_YOY" and 0 < newer.value_decimal < older.value_decimal
             elif rule == "registered_unemployment_higher":
@@ -322,10 +343,26 @@ def _recent(fact, as_of, registry):
     )
 
 
+def _comparison_failure(older, newer, *, consecutive=True):
+    for field in ("indicator_code", "source_id", "country_code", "unit_code", "frequency", "methodology"):
+        if getattr(older, field) != getattr(newer, field):
+            return f"same_{field}"
+    if older.input_ids or newer.input_ids:
+        return "observations_only"
+    gap = (newer.period_start - older.period_end).days
+    if gap < 1:
+        return "non_overlapping_periods"
+    if consecutive and gap != 1:
+        return "consecutive_periods"
+    return None
+
+
 def _comparable(older, newer):
-    return (older.indicator_code, older.unit_code, older.country_code, older.source_id, older.frequency) == (
-        newer.indicator_code, newer.unit_code, newer.country_code, newer.source_id, newer.frequency,
-    ) and older.methodology == newer.methodology and (newer.period_start - older.period_end).days == 1
+    return _comparison_failure(older, newer) is None
+
+
+def _analysis_error(condition, message):
+    return FactValidationError("UNSUPPORTED_ANALYSIS", message, details={"condition": condition})
 
 
 def _compose_claim(claim, registry, derived, as_of):
@@ -342,22 +379,104 @@ def _compose_claim(claim, registry, derived, as_of):
     if rule in PAIR_RULES and len(facts) == 2:
         older, newer = sorted(facts, key=lambda item: item.period_start)
         code, sentence, accepts = PAIR_RULES[rule]
-        _require(newer.indicator_code == code and _comparable(older, newer)
-                 and _recent(newer, as_of, registry) and accepts(older.value_decimal, newer.value_decimal),
-                 "UNSUPPORTED_ANALYSIS", "Wniosek jest sprzeczny z odczytami lub okresy są nieporównywalne.")
+        if failure := _comparison_failure(older, newer):
+            raise _analysis_error(failure, "Okresy lub definicje odczytów są nieporównywalne.")
+        if newer.indicator_code != code:
+            raise _analysis_error("required_indicator", "Reguła dotyczy innego wskaźnika.")
+        if not _recent(newer, as_of, registry):
+            raise _analysis_error("current_observation", "Nowszy odczyt jest archiwalny.")
+        if not accepts(older.value_decimal, newer.value_decimal):
+            raise _analysis_error("required_direction", "Kierunek lub znak zmiany nie spełnia reguły.")
         with localcontext() as context:
             context.prec = 100
             change = newer.value_decimal - older.value_decimal
             delta = format(change.copy_abs().normalize(), "f").replace(".", ",")
         return f"{sentence}. Różnica między odczytami wynosi {delta} p.p. {_references((older, newer))}."
     phrase = ANALYSIS_OPTIONS.get(rule)
-    _require(bool(phrase) and all(_recent(fact, as_of, registry) for fact in facts),
-             "UNSUPPORTED_ANALYSIS", "Wniosek wymaga aktualnych, zgodnych odczytów.")
-    _validate_analysis(phrase, facts)
+    if not phrase:
+        condition = "required_pair" if rule in PAIR_RULES else "known_rule"
+        raise _analysis_error(condition, "Reguła nie istnieje albo wymaga dokładnie dwóch odczytów.")
+    if not all(_recent(fact, as_of, registry) for fact in facts):
+        raise _analysis_error("current_observations", "Wniosek wymaga aktualnych odczytów.")
+    if rule in ("real_rate_positive", "real_rate_negative") and (len(facts) != 1 or not facts[0].input_ids):
+        raise _analysis_error("requires_derived_real_rate", "Reguła wymaga jednego obliczonego faktu o realnej stopie.")
+    if len(facts) == 2:
+        older, newer = sorted(facts, key=lambda item: item.period_start)
+        if failure := _comparison_failure(older, newer, consecutive=False):
+            raise _analysis_error(failure, "Okresy lub definicje odczytów są nieporównywalne.")
+    try:
+        _validate_analysis(phrase, facts)
+    except FactValidationError as error:
+        raise _analysis_error("rule_fact_count_indicator_or_direction", "Liczba, rodzaj lub wartość faktów nie spełnia reguły.") from error
     return f"{phrase.removesuffix('.')} {_references(facts)}."
 
 
-def validate_candidate(candidate, registry, derived, requirements, *, as_of=None):
+def build_analysis_registry(registry, derived, *, as_of):
+    """Approve economic claims before GPT has access to report options."""
+    facts = tuple(sorted((registry | derived).values(), key=lambda fact: (fact.period_start, fact.fact_id)))
+    approved = {}
+
+    def approve(rule, inputs):
+        ids = tuple(fact.fact_id for fact in inputs)
+        try:
+            text = _compose_claim({"rule": rule, "fact_ids": list(ids)}, registry, derived, as_of)
+        except FactValidationError as error:
+            if error.code == "UNSUPPORTED_ANALYSIS":
+                return
+            raise
+        digest = sha256(json.dumps([inputs[0].run_id, rule, ids]).encode("utf-8")).hexdigest()
+        key = f"A_{digest[:20]}"
+        citations = tuple(dict.fromkeys(idx for fact in inputs for idx in fact.citations))
+        approved[key] = ApprovedAnalysis(key, rule, ids, text, citations)
+
+    for fact in facts:
+        for rule in ANALYSIS_OPTIONS.keys() - {"higher", "lower", "cpi_disinflation", "registered_unemployment_higher"}:
+            approve(rule, (fact,))
+    for older, newer in combinations(facts, 2):
+        if _comparable(older, newer):
+            for rule, (indicator, _, _) in PAIR_RULES.items():
+                if newer.indicator_code == indicator:
+                    approve(rule, (older, newer))
+    return MappingProxyType(dict(sorted(approved.items())))
+
+
+def _claim_details(error, claim, facts, section, block_index, claim_index):
+    ids = claim.get("fact_ids", []) if isinstance(claim, dict) else []
+    ids = ids if isinstance(ids, list) else []
+    return {
+        "section": section, "block_index": block_index, "claim_index": claim_index,
+        "rule": claim.get("rule") if isinstance(claim, dict) else None,
+        "fact_ids": ids,
+        "facts": [{
+            "fact_id": item, "indicator_code": facts[item].indicator_code,
+            "value_decimal": str(facts[item].value_decimal),
+            "period_start": facts[item].period_start.isoformat(),
+            "period_end": facts[item].period_end.isoformat(),
+        } for item in ids if isinstance(item, str) and item in facts],
+        "condition": error.details.get("condition", error.code),
+    }
+
+
+def _select_analysis(block, approved, warnings, section, block_index):
+    def warn(condition, **context):
+        warnings.append({"code": "OPTIONAL_ANALYSIS_OMITTED", "condition": condition,
+                         "section": section, "block_index": block_index, **context})
+
+    ids = block.get("analysis_ids")
+    if block.keys() != {"type", "analysis_ids"} or not isinstance(ids, list) or len(ids) > 4:
+        warn("analysis_ids_shape")
+        return []
+    valid = []
+    for index, key in enumerate(ids):
+        if not isinstance(key, str) or key not in approved:
+            warn("known_analysis_id", claim_index=index, analysis_id=key if isinstance(key, str) else None)
+        else:
+            valid.append(key)
+    return valid
+
+
+def validate_candidate(candidate, registry, derived, requirements, *, as_of=None,
+                       approved=None, warnings=None, expected_version=None):
     """Validate exact JSON shape and independently verify each interpretive sentence."""
     _require(isinstance(candidate, str), "INVALID_JSON", "Odpowiedź musi być tekstem JSON.")
     try:
@@ -365,9 +484,14 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
     except (ValueError, RecursionError) as error:
         raise FactValidationError("INVALID_JSON", "Nie można odczytać odpowiedzi JSON.") from error
     _require(isinstance(data, dict) and data.keys() == {"version", "sections"}
-             and data["version"] in (VERSION, PROFESSIONAL_VERSION),
+             and data["version"] in (VERSION, PROFESSIONAL_VERSION, LIVE_VERSION),
              "INVALID_CONTRACT", "Nieobsługiwany kontrakt Fact-First.")
-    professional = data["version"] == PROFESSIONAL_VERSION
+    version = data["version"]
+    _require(expected_version is None or expected_version == version,
+             "INVALID_CONTRACT", "Odpowiedź nie odpowiada bieżącej wersji kontraktu.")
+    preapproved = version == LIVE_VERSION
+    _require(not preapproved or approved is not None, "MISSING_ANALYSIS_REGISTRY", "Brak rejestru analizy dla przebiegu.")
+    warnings = [] if warnings is None else warnings
     sections = data["sections"]
     _require(isinstance(sections, dict) and sections.keys() == {"1", "2", "3", "4", "5"}
              and isinstance(sections["3"], dict) and sections["3"].keys() == SECTION_NAMES.keys(),
@@ -376,28 +500,38 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
         "fact": {"type", "fact_id"},
         "derived_fact": {"type", "fact_id"},
         "comparison": {"type", "fact_ids"},
-        "analysis": {"type", "claims"} if professional else {"type", "fact_ids", "text"},
+        "analysis": {"type", "claims"} if version == PROFESSIONAL_VERSION else {"type", "fact_ids", "text"},
         "missing_data": {"type", "indicator_code"},
     }
     all_facts = registry | derived
     for section, blocks in [*((key, value) for key, value in sections.items() if key != "3"),
                             *sections["3"].items()]:
-        _require(isinstance(blocks, list) and (bool(blocks) or section in requirements),
+        location = f"3.{section}" if section in SECTION_NAMES else section
+        _require(isinstance(blocks, list) and (preapproved or bool(blocks) or section in requirements),
                  "INVALID_BLOCK", "Sekcja wymaga listy bloków.")
-        for block in blocks:
+        for block_index, block in enumerate(blocks):
             kind = block.get("type") if isinstance(block, dict) else None
+            if kind == "analysis" and preapproved:
+                blocks[block_index] = {"type": "analysis", "analysis_ids": _select_analysis(
+                    block, approved, warnings, location, block_index,
+                )}
+                continue
             _require(isinstance(kind, str) and kind in expected and block.keys() == expected[kind],
                      "INVALID_BLOCK", "Blok ma niepoprawne pola lub typ.")
             if kind == "missing_data":
                 _require((block["indicator_code"], None) in requirements.get(section, ()),
                          "FALSE_MISSING_DATA", "Brak danych niezgodny z polityką raportu.")
                 continue
-            if kind == "analysis" and professional:
+            if kind == "analysis" and version == PROFESSIONAL_VERSION:
                 claims = block["claims"]
                 _require(isinstance(claims, list) and 1 <= len(claims) <= 4 and as_of is not None,
                          "INVALID_ANALYSIS", "Akapit wymaga od jednego do czterech sprawdzalnych wniosków.")
-                for claim in claims:
-                    _compose_claim(claim, registry, derived, as_of)
+                for claim_index, claim in enumerate(claims):
+                    try:
+                        _compose_claim(claim, registry, derived, as_of)
+                    except FactValidationError as error:
+                        error.details = _claim_details(error, claim, all_facts, location, block_index, claim_index)
+                        raise
                 continue
             ids = block.get("fact_ids", [block.get("fact_id")])
             _require(isinstance(ids, list) and ids and all(isinstance(item, str) for item in ids)
@@ -406,7 +540,12 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
             allowed = {"derived_fact": derived, "analysis": all_facts}.get(kind, registry)
             _require(all(item in allowed for item in ids), "UNKNOWN_FACT_ID", "Brak wskazanego faktu.")
             if kind == "analysis":
-                _validate_analysis(block["text"], [all_facts[item] for item in ids])
+                try:
+                    _validate_analysis(block["text"], [all_facts[item] for item in ids])
+                except FactValidationError as error:
+                    rule = ANALYSIS_RULES.get(block["text"]) if isinstance(block["text"], str) else None
+                    error.details = _claim_details(error, {"rule": rule, "fact_ids": ids}, all_facts, location, block_index, 0)
+                    raise
     return sections
 
 
@@ -472,12 +611,12 @@ def report_overview(registry, requirements, *, as_of, verified_at):
     return {"title": title, "kpis": cards, "charts": charts, "verified_at": verified_at, "verdict": verdict}
 
 
-def validate_and_render(candidate, registry, derived, requirements, *, as_of, expected_version=None):
-    sections = validate_candidate(candidate, registry, derived, requirements, as_of=as_of)
+def validate_and_render(candidate, registry, derived, requirements, *, as_of, expected_version=None,
+                        approved=None, warnings=None):
+    sections = validate_candidate(candidate, registry, derived, requirements, as_of=as_of,
+                                  approved=approved, warnings=warnings, expected_version=expected_version)
     version = json.loads(candidate)["version"]
-    _require(expected_version is None or expected_version == version,
-             "INVALID_CONTRACT", "Odpowiedź nie odpowiada bieżącej wersji kontraktu.")
-    professional = version == PROFESSIONAL_VERSION
+    professional = version in (PROFESSIONAL_VERSION, LIVE_VERSION)
     all_facts = registry | derived
     rendered_ids = set()
     rendered_claims = set()
@@ -507,7 +646,15 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             kind = block["type"]
             if kind == "missing_data" or kind == "fact" and block["fact_id"] in required_ids:
                 continue
-            if kind == "analysis" and professional:
+            if kind == "analysis" and version == LIVE_VERSION:
+                sentences = []
+                for analysis_id in block["analysis_ids"]:
+                    if analysis_id not in rendered_claims:
+                        sentences.append(approved[analysis_id].text)
+                        rendered_claims.add(analysis_id)
+                if sentences:
+                    result.append(" ".join(sentences))
+            elif kind == "analysis" and professional:
                 sentences = []
                 for claim in block["claims"]:
                     signature = claim["rule"], frozenset(claim["fact_ids"])

@@ -516,7 +516,7 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
 
     block = {"type": "fact", "fact_id": "OBS_TEST_EUR"}
     valid_report = json.dumps({
-        "version": "fact-first-v4",
+        "version": "fact-first-v5",
         "sections": {
             "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
             "4": [block], "5": [],
@@ -616,7 +616,7 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
 
     block = {"type": "comparison", "fact_ids": ["OBS_CPI_REG", "OBS_FX_REG"]}
     gpt_candidate_output = json.dumps({
-        "version": "fact-first-v4",
+        "version": "fact-first-v5",
         "sections": {
             "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
             "4": [block], "5": [],
@@ -667,7 +667,7 @@ def test_fact_first_synthesis_uses_configured_model_without_terminal_streaming(m
 
     report = EconomyEvaluator()._run_fact_first_synthesis(
         country="Polska",
-        context={"facts": []},
+        context={"facts": [], "approved_analyses": [], "requirements": {}},
     )
 
     assert report == "poprawny raport GPT"

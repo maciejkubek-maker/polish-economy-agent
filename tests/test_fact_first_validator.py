@@ -3,6 +3,7 @@ from decimal import Decimal
 from html import unescape
 import json
 import os
+import random
 
 import pytest
 from langchain_core.runnables import RunnableLambda
@@ -67,6 +68,14 @@ def professional_candidate(*claims):
     })
 
 
+def live_candidate(*blocks):
+    return json.dumps({
+        "version": ff.LIVE_VERSION,
+        "sections": {"1": [], "2": list(blocks), "3": {"credits": [], "prices": [], "employment": []},
+                     "4": [], "5": []},
+    })
+
+
 def snapshot(candidate, rows=None, citations=None):
     rows = observations() if rows is None else rows
     return {
@@ -103,6 +112,7 @@ def test_comparison_preserves_each_observation_and_citation(ids):
 
 def test_immutable_registry_and_decimal_derivation():
     rows = observations()
+    rows[-1]["is_current_table"] = True
     registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
     with pytest.raises(TypeError):
         registry["unknown"] = registry["NBP"]
@@ -281,8 +291,8 @@ def pipeline_for_test(tmp_path, monkeypatch, rows=None):
         monkeypatch.setattr(evaluator, method, unexpected)
     if rows is None:
         rows = observations("CPI")
-        monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: professional_candidate(
-            {"rule": "inflation_positive", "fact_ids": ["CPI"]},
+        monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda country, context: live_candidate(
+            {"type": "analysis", "analysis_ids": [context["approved_analyses"][0]["analysis_id"]]},
         ))
     evidence = [RawEvidence(
         evidence_id=row["evidence_id"], source_id=row["source_id"], source_url=row["source_url"],
@@ -331,8 +341,10 @@ def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_pat
         def fake_response(prompt):
             context = json.loads(prompt.messages[-1].content.split("\n", 2)[-1])
             assert {fact["indicator_code"] for fact in context["facts"] if not fact["input_ids"]} == expected_codes
-            # GPT mentions only EUR. Python is responsible for all nine readouts and citations.
-            return professional_candidate({"rule": "fx", "fact_ids": ["EUR"]})
+            assert "analysis_catalog" not in context
+            assert all(item.keys() == {"analysis_id", "text"} for item in context["approved_analyses"])
+            selected = next(item["analysis_id"] for item in context["approved_analyses"] if text in item["text"])
+            return live_candidate({"type": "analysis", "analysis_ids": [selected]})
 
         return RunnableLambda(fake_response)
 
@@ -376,6 +388,136 @@ def test_professional_analysis_combines_verified_claims_and_deduplicates():
     first["rule"] = "deflation"
     with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
         replay_snapshot(snapshot(professional_candidate(first, second), rows))
+
+
+def test_run_805134ce0d12_real_rate_selection_replays_with_exact_diagnostics():
+    rows = observations("NBP", "CPI")
+    rows[0].update(observation_id="OBS_API_1693543d4a7b", value_decimal="3.75",
+                   period_start="2026-03-05", period_end="2026-03-05", is_current_table=True)
+    rows[1].update(observation_id="OBS_API_f329eb5a1e57", value_decimal="3.5")
+    for row in rows:
+        row["run_id"] = "RUN_805134ce0d12"
+    ids = [row["observation_id"] for row in rows]
+    legacy = json.loads(professional_candidate({"rule": "credit", "fact_ids": ids[:1]}))
+    legacy["sections"]["3"]["credits"] = [{"type": "analysis", "claims": [
+        {"rule": "credit", "fact_ids": ids[:1]}, {"rule": "real_rate_positive", "fact_ids": ids},
+    ]}]
+    data = {**snapshot(json.dumps(legacy), rows), "version": ff.PROFESSIONAL_VERSION, "run_id": rows[0]["run_id"]}
+    with pytest.raises(ff.FactValidationError) as rejected:
+        replay_snapshot(data)
+    details = rejected.value.details
+    assert (details["section"], details["block_index"], details["claim_index"]) == ("3.credits", 0, 1)
+    assert details["rule"] == "real_rate_positive" and details["fact_ids"] == ids
+    assert details["condition"] == "requires_derived_real_rate"
+    assert [(fact["value_decimal"], fact["period_end"]) for fact in details["facts"]] == [
+        ("3.75", "2026-03-05"), ("3.5", "2026-10-31"),
+    ]
+    registry = ff.build_fact_registry(rows, data["citations"], run_id=data["run_id"], as_of=AS_OF)
+    derived = ff.build_derived_facts(registry, as_of=AS_OF)
+    rate = derived["DERIVED_PL_REAL_INTEREST_RATE"]
+    assert rate.value_decimal == Decimal("0.25")
+    assert rate.input_ids == tuple(ids) and rate.citations == (1, 2)
+    approved = ff.build_analysis_registry(registry, derived, as_of=AS_OF)
+    analysis = next(item for item in approved.values() if item.rule == "real_rate_positive")
+    assert analysis.citations == (1, 2)
+    candidate = live_candidate({"type": "analysis", "analysis_ids": [analysis.analysis_id]},
+                               {"type": "derived_fact", "fact_id": rate.fact_id})
+    rendered = replay_snapshot({**data, "version": ff.LIVE_VERSION, "candidate": candidate})
+    assert "0,25 p.p. [1] [2]" in rendered["2"]
+
+
+def test_no_current_cpi_or_confirmed_nbp_rate_yields_no_real_rate():
+    rows = observations("NBP", "CPI")
+    for active, ending in [(False, "2026-10-31"), (True, "2025-12-31")]:
+        rows[0]["is_current_table"] = active
+        rows[1].update(period_start=ending[:8] + "01", period_end=ending)
+        registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+        assert not ff.build_derived_facts(registry, as_of=AS_OF)
+
+
+def test_approved_registry_validates_randomized_inputs_and_model_selections():
+    rng = random.Random(805134)
+    for _ in range(50):
+        rows = observations("CPI", "CPI_PREVIOUS", "GDP_YOY", "NBP")
+        for row in rows:
+            row["value_decimal"] = str(Decimal(rng.randrange(-40, 100)) / 10)
+        comparable = rng.choice((True, False))
+        rows[0]["metadata"] = {"gus_dbw_przekroj": 1722}
+        rows[1]["metadata"] = {"gus_dbw_przekroj": 1722 if comparable else 736}
+        rows[-1]["is_current_table"] = True
+        registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+        derived = ff.build_derived_facts(registry, as_of=AS_OF)
+        approved = ff.build_analysis_registry(registry, derived, as_of=AS_OF)
+        for key, entry in approved.items():
+            assert key == entry.analysis_id
+            expected = ff._compose_claim(
+                {"rule": entry.rule, "fact_ids": list(entry.fact_ids)}, registry, derived, AS_OF,
+            )
+            assert expected == entry.text
+            if not comparable:
+                assert not {"CPI", "CPI_PREVIOUS"} <= set(entry.fact_ids)
+            assert entry.rule not in {"higher", "lower"}
+        selected = rng.sample(list(approved), min(3, len(approved)))
+        unknown = "<script>unknown()</script>"
+        selected.insert(rng.randrange(len(selected) + 1), unknown)
+        warnings = []
+        rendered = ff.validate_and_render(
+            live_candidate({"type": "analysis", "analysis_ids": selected}), registry, derived, {},
+            as_of=AS_OF, approved=approved, warnings=warnings,
+        )
+        assert len(warnings) == 1 and warnings[0]["analysis_id"] == unknown
+        assert unknown not in rendered["2"]
+        offsets = [rendered["2"].index(approved[key].text) for key in selected if key in approved]
+        assert offsets == sorted(offsets)
+        with pytest.raises(TypeError):
+            approved["bad"] = None
+
+
+def test_unjustified_analysis_does_not_prevent_live_report(tmp_path, monkeypatch):
+    rows = observations("CPI")
+    rows[0].update(period_start="2025-12-01", period_end="2025-12-31")
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows)
+
+    def select(country, context):
+        assert context["approved_analyses"] == []
+        return live_candidate(
+            {"type": "analysis", "analysis_ids": []},
+            {"type": "analysis", "analysis_ids": ['<img src=x onerror="alert(1)">']},
+            {"type": "analysis", "claims": [{"rule": "inflation_positive", "fact_ids": ["CPI"]}]},
+        )
+
+    monkeypatch.setattr(pipeline.evaluator, "_run_fact_first_synthesis", select)
+    path = tmp_path / "report.html"
+    result = pipeline.run(output_html_path=str(path))
+    assert result.success, result.errors
+    assert storage.get_latest_report("PL")["publication_status"] == "PUBLISHED"
+    rendered = path.read_text(encoding="utf-8")
+    assert "Ostrzeżenie walidacji" in rendered and "Pominięto 2" in rendered
+    assert "onerror=" not in rendered and "Dodatnia inflacja oznacza" not in rendered
+    saved = json.loads((tmp_path / "diagnostics" / f"{result.run_id}.json").read_text(encoding="utf-8"))
+    assert saved["status"] == "ACCEPTED_WITH_WARNINGS"
+    warnings = []
+    replay_snapshot(saved, warnings=warnings)
+    assert [item["condition"] for item in warnings] == ["known_analysis_id", "analysis_ids_shape"]
+
+
+def test_invalid_fact_still_blocks_even_when_optional_analysis_can_be_omitted():
+    rows = observations("CPI")
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    candidate = live_candidate({"type": "analysis", "analysis_ids": ["unknown"]},
+                               {"type": "fact", "fact_id": "invented"})
+    with pytest.raises(ff.FactValidationError, match="UNKNOWN_FACT_ID"):
+        ff.validate_and_render(candidate, registry, {}, {}, as_of=AS_OF, approved={})
+
+
+def test_supported_model_structured_schema_enumerates_only_approved_ids():
+    context = {"facts": [{"fact_id": "CPI", "input_ids": []}],
+               "approved_analyses": [{"analysis_id": "A_CPI", "text": "verified"}], "requirements": {}}
+    schema = EconomyEvaluator._fact_first_response_format("gpt-4.1", context)["json_schema"]
+    variants = schema["schema"]["properties"]["sections"]["properties"]["2"]["items"]["anyOf"]
+    analysis = next(item for item in variants if item["properties"]["type"]["enum"] == ["analysis"])
+    assert schema["strict"] and analysis["additionalProperties"] is False
+    assert analysis["properties"]["analysis_ids"]["items"]["enum"] == ["A_CPI"]
 
 
 def test_professional_overview_keeps_archival_cpi_out_of_current_kpis():
