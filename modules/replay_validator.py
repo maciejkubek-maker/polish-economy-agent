@@ -10,7 +10,7 @@ from modules.report_indicator_policy import ReportIndicatorPolicy
 
 
 def replay_snapshot(snapshot):
-    if snapshot.get("version") != fact_first.VERSION:
+    if snapshot.get("version") not in (fact_first.VERSION, fact_first.PROFESSIONAL_VERSION):
         raise fact_first.FactValidationError("UNSUPPORTED_VERSION", "Nieznana wersja migawki.")
     run_id = snapshot["run_id"]
     as_of = date.fromisoformat(snapshot["as_of"])
@@ -24,6 +24,7 @@ def replay_snapshot(snapshot):
     )
     return fact_first.validate_and_render(
         snapshot["candidate"], registry, derived, ReportIndicatorPolicy.fact_requirements(plan), as_of=as_of,
+        expected_version=fact_first.PROFESSIONAL_VERSION if snapshot["version"] == fact_first.PROFESSIONAL_VERSION else None,
     )
 
 

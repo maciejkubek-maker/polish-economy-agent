@@ -516,7 +516,7 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
 
     block = {"type": "fact", "fact_id": "OBS_TEST_EUR"}
     valid_report = json.dumps({
-        "version": "fact-first-v3",
+        "version": "fact-first-v4",
         "sections": {
             "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
             "4": [block], "5": [],
@@ -544,7 +544,7 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
     metadata = json.loads(stored["model_metadata_json"])
 
     assert stored["report_id"] == report_id
-    assert "analiza online fact-first" in report_markdown
+    assert report_markdown.startswith("FACT-FIRST-REPORT ")
     assert "deterministyczny fallback trybu live" not in report_markdown
     assert metadata["generation_mode"] == "LIVE_AI_VALIDATED"
     assert "USD/2026-10-30" in report_markdown
@@ -616,7 +616,7 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
 
     block = {"type": "comparison", "fact_ids": ["OBS_CPI_REG", "OBS_FX_REG"]}
     gpt_candidate_output = json.dumps({
-        "version": "fact-first-v3",
+        "version": "fact-first-v4",
         "sections": {
             "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
             "4": [block], "5": [],
@@ -640,7 +640,7 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
 
     # Weryfikacja: raport został zaakceptowany w trybie LIVE_AI_VALIDATED
     assert report_id is not None
-    assert "analiza online fact-first" in report_markdown
+    assert report_markdown.startswith("FACT-FIRST-REPORT ")
 
     # Weryfikacja: końcowy raport zawiera bezpośrednie oficjalne URL-e zbudowane programowo
     assert exact_cpi_url in report_markdown

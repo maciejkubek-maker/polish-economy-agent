@@ -574,6 +574,7 @@ class SQLiteV2Storage:
                         o.metadata_json,
                         o.evidence_id,
                         o.observed_at_utc,
+                        o.validated_at_utc,
                         se.source_id,
                         se.source_url,
                         se.run_id,
@@ -702,6 +703,7 @@ class SQLiteV2Storage:
                     o.metadata_json,
                     o.evidence_id,
                     o.observed_at_utc,
+                    o.validated_at_utc,
                     se.source_id,
                     se.source_url,
                     se.run_id

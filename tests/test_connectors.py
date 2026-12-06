@@ -1158,6 +1158,44 @@ class TestGusConnector:
         assert obs.metadata["rok"] == 2025
         assert obs.metadata["okres_id"] == 258
 
+    def test_cpi_coicop_2018_uses_only_the_official_national_total(self, monkeypatch):
+        connector = GusConnector(offline_mode=False)
+        requests = []
+        official = {
+            "id-zmienna": 305, "id-przekroj": 1722, "id-okres": 256, "id-daty": 2026,
+            "id-pozycja-1": 33617, "id-pozycja-2": 14916914, "id-pozycja-3": 6902025,
+            "id-sposob-prezentacji-miara": 5, "wartosc": "103.50000",
+        }
+
+        def execute(url, **kwargs):
+            requests.append(url)
+            if "id-rok=2026" in url and "id-okres=256" in url:
+                body = {"page-count": 2, "data": [
+                    official if "numer-strony=1" in url else {**official, "id-pozycja-3": 630869},
+                ]}
+                return 200, json.dumps(body), "test-hash", "2026-12-06T00:00:00Z"
+            return 404, "", "", ""
+
+        monkeypatch.setattr(connector, "_execute_request", execute)
+        evidence, observation = connector.fetch_cpi_dbw()
+        assert observation.period_end == "2026-10-31"
+        assert observation.value_decimal == "3.5"
+        assert "id-przekroj=1722" in evidence.source_url and "numer-strony=1" in evidence.source_url
+        assert all("id-rok=2025" not in url for url in requests)
+
+    def test_cpi_api_error_does_not_fall_through_to_archival_period(self, monkeypatch):
+        connector = GusConnector(offline_mode=False)
+        requests = []
+
+        def execute(url, **kwargs):
+            requests.append(url)
+            return 503, "", "", ""
+
+        monkeypatch.setattr(connector, "_execute_request", execute)
+        with pytest.raises(ConnectorException, match="HTTP 503"):
+            connector.fetch_cpi_dbw()
+        assert len(requests) == 1
+
     def test_fetch_cpi_dbw_validates_variable_id_mismatch(self, monkeypatch):
         """Niezgodnosc id-zmienna w odpowiedzi API rzuca ValidationError."""
         connector = GusConnector(offline_mode=True)

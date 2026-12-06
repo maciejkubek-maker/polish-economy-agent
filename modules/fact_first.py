@@ -9,13 +9,20 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
-from modules.report_indicator_policy import ReportIndicatorPolicy
+from modules.report_indicator_policy import FreshnessStatus, ReportIndicatorPolicy
 from modules.storage_v2 import DEFAULT_INDICATOR_CATALOG, DEFAULT_UNITS
 
 VERSION = "fact-first-v3"
+PROFESSIONAL_VERSION = "fact-first-v4"
+REPORT_METADATA_PREFIX = "FACT-FIRST-REPORT "
+MONTHS = ("styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
+          "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień")
 REFERENCES = ("PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF", "PL_INTEREST_RATE_REFERENCE")
 SECTION_NAMES = {"credits": "Kredyty i Raty", "prices": "Ceny i Zakupy", "employment": "Praca i Zarobki"}
 CATALOG = {code: (name, unit, domain) for code, name, _, _, unit, domain, _ in DEFAULT_INDICATOR_CATALOG}
+for reference in REFERENCES:
+    _, unit, domain = CATALOG[reference]
+    CATALOG[reference] = ("Stopa referencyjna NBP", unit, domain)
 FREQUENCIES = {code: frequency for code, _, _, frequency, *_ in DEFAULT_INDICATOR_CATALOG}
 SYMBOLS = {code: symbol for code, _, symbol, *_ in DEFAULT_UNITS}
 SYMBOLS["PP"] = "p.p."
@@ -23,6 +30,7 @@ OBSERVATION_FIELDS = (
     "observation_id", "indicator_code", "evidence_id", "source_id", "source_url",
     "period_start", "period_end", "unit_code", "value_decimal", "run_id",
     "country_code", "status", "revision_type", "frequency", "is_current_table",
+    "validated_at_utc",
 )
 SOURCES = {
     "SRC_NBP": ("NBP", {"api.nbp.pl", "static.nbp.pl", "nbp.pl", "www.nbp.pl"}),
@@ -75,11 +83,14 @@ class Fact:
     frequency: str
     effective: bool = False
     input_ids: tuple[str, ...] = ()
+    methodology: str = ""
 
     @property
     def label(self):
         if self.input_ids:
             return "Realna stopa referencyjna NBP (stopa NBP minus CPI GUS)"
+        if self.indicator_code in REFERENCES:
+            return "Stopa referencyjna NBP"
         return CATALOG[self.indicator_code][0]
 
 
@@ -180,6 +191,7 @@ def build_fact_registry(observations, citations, *, run_id, as_of):
             fact_id, code, value, unit, start, end, "PL" if country == "Polska" else country,
             run_id, row["evidence_id"], source_id, source_url, (citation["idx"],), frequency,
             bool(row.get("is_current_table") and institution == "NBP" and code in REFERENCES),
+            methodology=str((row.get("metadata") or {}).get("gus_dbw_przekroj") or ""),
         )
     _require(facts.keys() == by_id.keys(), "INVALID_CITATION", "Przypis bez zweryfikowanej obserwacji.")
     _require(bool(facts), "NO_VERIFIED_FACTS", "Brak zweryfikowanych obserwacji do raportu.")
@@ -269,15 +281,93 @@ def _validate_analysis(text, facts):
     _require(valid, "UNSUPPORTED_ANALYSIS", "Analiza nie wynika ze wskazanych faktów.")
 
 
-def validate_candidate(candidate, registry, derived, requirements):
+PAIR_RULES = {
+    "growth_slowing": ("PL_GDP_YOY", "Wzrost gospodarczy wyhamował", lambda old, new: 0 < new < old),
+    "growth_accelerating": ("PL_GDP_YOY", "Wzrost gospodarczy przyspieszył", lambda old, new: new > old > 0),
+    "growth_turning_negative": ("PL_GDP_YOY", "Dynamika PKB r/r stała się ujemna", lambda old, new: new < 0 <= old),
+    "disinflation": ("PL_CPI_YOY", "Inflacja osłabła, choć ceny nadal rosną w skali roku", lambda old, new: 0 < new < old),
+    "inflation_accelerating": ("PL_CPI_YOY", "Tempo wzrostu cen przyspieszyło", lambda old, new: new > old >= 0),
+    "deflation": ("PL_CPI_YOY", "Poziom cen zaczął spadać w skali roku", lambda old, new: new < 0 <= old),
+    "labour_weakening": ("PL_UNEMPLOYMENT_REGISTERED_RATE", "Stopa bezrobocia rejestrowanego wzrosła", lambda old, new: new > old),
+}
+ANALYSIS_OPTIONS = {}
+for statement, rule_id in ANALYSIS_RULES.items():
+    ANALYSIS_OPTIONS.setdefault(rule_id, statement)
+ANALYSIS_OPTIONS.update({
+    "purchasing_power": "Przy wzroście cen utrzymanie nominalnego budżetu oznacza słabszą siłę nabywczą względem koszyka tego odczytu.",
+    "demand_risk": "Przy spadku PKB przedsiębiorstwa są narażone na słabszy popyt krajowy.",
+    "variable_rate_cost": "Jeśli oprocentowanie kredytu o zmiennej stopie wzrośnie, przy niezmienionym saldzie wzrośnie jego koszt odsetkowy.",
+    "import_cost_risk": "Jeśli złoty osłabnie względem tej waluty, import rozliczany w niej podrożeje w złotych przy niezmienionych cenach dostawcy.",
+})
+
+
+def published_period(fact):
+    start, end = fact.period_start, fact.period_end
+    if fact.frequency == "MONTHLY":
+        return f"{MONTHS[start.month - 1]} {start.year}"
+    if fact.frequency == "QUARTERLY":
+        return f"{('I', 'II', 'III', 'IV')[(start.month - 1) // 3]} kwartał {start.year}"
+    if fact.frequency == "ANNUAL":
+        return f"{start.year} r."
+    return start.strftime("%d.%m.%Y") if start == end else f"{start:%d.%m.%Y} – {end:%d.%m.%Y}"
+
+
+def _references(facts):
+    return " ".join(f"[{idx}]" for idx in dict.fromkeys(idx for fact in facts for idx in fact.citations))
+
+
+def _recent(fact, as_of, registry):
+    return ReportIndicatorPolicy.fact_status(fact, as_of, registry) in (
+        FreshnessStatus.CURRENT, FreshnessStatus.EFFECTIVE,
+    )
+
+
+def _comparable(older, newer):
+    return (older.indicator_code, older.unit_code, older.country_code, older.source_id, older.frequency) == (
+        newer.indicator_code, newer.unit_code, newer.country_code, newer.source_id, newer.frequency,
+    ) and older.methodology == newer.methodology and (newer.period_start - older.period_end).days == 1
+
+
+def _compose_claim(claim, registry, derived, as_of):
+    _require(isinstance(claim, dict) and claim.keys() == {"rule", "fact_ids"}
+             and isinstance(claim["rule"], str) and isinstance(claim["fact_ids"], list)
+             and all(isinstance(item, str) for item in claim["fact_ids"]),
+             "INVALID_ANALYSIS", "Wniosek wymaga reguły i identyfikatorów faktów.")
+    all_facts = registry | derived
+    ids = claim["fact_ids"]
+    _require(ids and len(ids) == len(set(ids)) and all(item in all_facts for item in ids),
+             "UNKNOWN_FACT_ID", "Brak wskazanego faktu.")
+    facts = [all_facts[item] for item in ids]
+    rule = claim["rule"]
+    if rule in PAIR_RULES and len(facts) == 2:
+        older, newer = sorted(facts, key=lambda item: item.period_start)
+        code, sentence, accepts = PAIR_RULES[rule]
+        _require(newer.indicator_code == code and _comparable(older, newer)
+                 and _recent(newer, as_of, registry) and accepts(older.value_decimal, newer.value_decimal),
+                 "UNSUPPORTED_ANALYSIS", "Wniosek jest sprzeczny z odczytami lub okresy są nieporównywalne.")
+        with localcontext() as context:
+            context.prec = 100
+            change = newer.value_decimal - older.value_decimal
+            delta = format(change.copy_abs().normalize(), "f").replace(".", ",")
+        return f"{sentence}. Różnica między odczytami wynosi {delta} p.p. {_references((older, newer))}."
+    phrase = ANALYSIS_OPTIONS.get(rule)
+    _require(bool(phrase) and all(_recent(fact, as_of, registry) for fact in facts),
+             "UNSUPPORTED_ANALYSIS", "Wniosek wymaga aktualnych, zgodnych odczytów.")
+    _validate_analysis(phrase, facts)
+    return f"{phrase.removesuffix('.')} {_references(facts)}."
+
+
+def validate_candidate(candidate, registry, derived, requirements, *, as_of=None):
     """Validate exact JSON shape and independently verify each interpretive sentence."""
     _require(isinstance(candidate, str), "INVALID_JSON", "Odpowiedź musi być tekstem JSON.")
     try:
         data = json.loads(candidate, object_pairs_hook=_unique_object, parse_constant=_reject_json_constant)
     except (ValueError, RecursionError) as error:
         raise FactValidationError("INVALID_JSON", "Nie można odczytać odpowiedzi JSON.") from error
-    _require(isinstance(data, dict) and data.keys() == {"version", "sections"} and data["version"] == VERSION,
-             "INVALID_CONTRACT", "Oczekiwano odpowiedzi fact-first-v3.")
+    _require(isinstance(data, dict) and data.keys() == {"version", "sections"}
+             and data["version"] in (VERSION, PROFESSIONAL_VERSION),
+             "INVALID_CONTRACT", "Nieobsługiwany kontrakt Fact-First.")
+    professional = data["version"] == PROFESSIONAL_VERSION
     sections = data["sections"]
     _require(isinstance(sections, dict) and sections.keys() == {"1", "2", "3", "4", "5"}
              and isinstance(sections["3"], dict) and sections["3"].keys() == SECTION_NAMES.keys(),
@@ -286,7 +376,7 @@ def validate_candidate(candidate, registry, derived, requirements):
         "fact": {"type", "fact_id"},
         "derived_fact": {"type", "fact_id"},
         "comparison": {"type", "fact_ids"},
-        "analysis": {"type", "fact_ids", "text"},
+        "analysis": {"type", "claims"} if professional else {"type", "fact_ids", "text"},
         "missing_data": {"type", "indicator_code"},
     }
     all_facts = registry | derived
@@ -302,6 +392,13 @@ def validate_candidate(candidate, registry, derived, requirements):
                 _require((block["indicator_code"], None) in requirements.get(section, ()),
                          "FALSE_MISSING_DATA", "Brak danych niezgodny z polityką raportu.")
                 continue
+            if kind == "analysis" and professional:
+                claims = block["claims"]
+                _require(isinstance(claims, list) and 1 <= len(claims) <= 4 and as_of is not None,
+                         "INVALID_ANALYSIS", "Akapit wymaga od jednego do czterech sprawdzalnych wniosków.")
+                for claim in claims:
+                    _compose_claim(claim, registry, derived, as_of)
+                continue
             ids = block.get("fact_ids", [block.get("fact_id")])
             _require(isinstance(ids, list) and ids and all(isinstance(item, str) for item in ids)
                      and len(ids) == len(set(ids)) and (kind != "comparison" or len(ids) >= 2),
@@ -313,8 +410,10 @@ def validate_candidate(candidate, registry, derived, requirements):
     return sections
 
 
-def render_fact(fact, *, as_of, registry):
+def render_fact(fact, *, as_of, registry, professional=False):
     def period(item):
+        if professional:
+            return published_period(item)
         return (item.period_start.isoformat() if item.period_start == item.period_end
                 else f"{item.period_start.isoformat()} – {item.period_end.isoformat()}")
 
@@ -325,39 +424,123 @@ def render_fact(fact, *, as_of, registry):
         rate, cpi = (registry[item] for item in fact.input_ids)
         return f"{fact.label}: {val} {symbol} {refs} (NBP: {period(rate)}, CPI: {period(cpi)})."
     freshness = ReportIndicatorPolicy.fact_freshness(fact, as_of, registry)
+    if professional:
+        when = f"od {period(fact)}" if fact.indicator_code in REFERENCES else period(fact)
+        return f"{fact.label} — {val}{'' if symbol == '%' else ' '}{symbol} ({when}{freshness}) {refs}."
     return f"{fact.label}: {val}{'' if symbol == '%' else ' '}{symbol} {refs} ({period(fact)}{freshness})."
 
 
-def validate_and_render(candidate, registry, derived, requirements, *, as_of):
-    sections = validate_candidate(candidate, registry, derived, requirements)
+def report_overview(registry, requirements, *, as_of, verified_at):
+    cards = []
+    charts = []
+    title = "Polska gospodarka w świetle zweryfikowanych danych"
+    verdict = "Brak aktualnego odczytu PKB r/r ogranicza ocenę ogólnej kondycji gospodarki."
+    for scope, label in (("5", "PKB r/r"), ("prices", "Inflacja CPI"), ("credits", "Stopa NBP"),
+                         ("employment", "Bezrobocie rejestrowane")):
+        _, selected = requirements[scope][0]
+        fact = registry.get(selected)
+        if not fact or not _recent(fact, as_of, registry):
+            cards.append({"label": label, "value": "Niedostępny", "period": "", "status": "Brak aktualnego potwierdzenia", "citation": None})
+            continue
+        is_rate = fact.indicator_code in REFERENCES
+        cards.append({
+            "label": label, "value": f"{format(fact.value_decimal, 'f').replace('.', ',')}%",
+            "period": ("Od " if is_rate else "") + published_period(fact),
+            "status": "Decyzja obowiązująca" if is_rate else "Odczyt aktualny",
+            "citation": fact.citations[0],
+        })
+        if scope == "5":
+            title = ("Polska gospodarka: wzrost PKB w ujęciu rocznym" if fact.value_decimal > 0 else
+                     "Polska gospodarka: spadek PKB w ujęciu rocznym" if fact.value_decimal < 0 else
+                     "Polska gospodarka: stagnacja PKB w ujęciu rocznym")
+            verdict = ("Ostatni odczyt PKB wskazuje na wzrost produkcji względem poprzedniego roku" if fact.value_decimal > 0 else
+                       "Ostatni odczyt PKB wskazuje na spadek produkcji względem poprzedniego roku" if fact.value_decimal < 0 else
+                       "Ostatni odczyt PKB wskazuje na stabilizację produkcji względem poprzedniego roku")
+            verdict += f" {_references((fact,))}. Ocena kierunku zmian zależy od porównania kolejnych okresów."
+        previous = next((item for item in registry.values() if _comparable(item, fact)), None)
+        if previous is not None and not is_rate:
+            maximum = max(abs(item.value_decimal) for item in (previous, fact)) or Decimal(1)
+            charts.append({
+                "label": label,
+                "points": [{
+                    "period": published_period(item),
+                    "value": f"{format(item.value_decimal, 'f').replace('.', ',')}%",
+                    "width": int(100 * abs(item.value_decimal) / maximum),
+                    "negative": item.value_decimal < 0, "citation": item.citations[0],
+                } for item in (previous, fact)],
+            })
+    return {"title": title, "kpis": cards, "charts": charts, "verified_at": verified_at, "verdict": verdict}
+
+
+def validate_and_render(candidate, registry, derived, requirements, *, as_of, expected_version=None):
+    sections = validate_candidate(candidate, registry, derived, requirements, as_of=as_of)
+    version = json.loads(candidate)["version"]
+    _require(expected_version is None or expected_version == version,
+             "INVALID_CONTRACT", "Odpowiedź nie odpowiada bieżącej wersji kontraktu.")
+    professional = version == PROFESSIONAL_VERSION
     all_facts = registry | derived
+    rendered_ids = set()
+    rendered_claims = set()
+    history = {}
+
+    def render(item):
+        if professional and item in rendered_ids:
+            return ""
+        rendered_ids.add(item)
+        fact = all_facts[item]
+        if professional and not fact.input_ids and not _recent(fact, as_of, registry):
+            history[item] = fact
+            return ""
+        return render_fact(fact, as_of=as_of, registry=registry, professional=professional)
 
     def render_blocks(key, blocks):
         result = []
         required_ids = set()
         for code, primary in requirements.get(key, ()):
-            result.append(render_fact(registry[primary], as_of=as_of, registry=registry) if primary else
-                          f"Brak danych w bieżącym przebiegu: {CATALOG[code][0]}.")
+            value = render(primary) if primary else ""
+            if value:
+                result.append(value)
+            elif not primary or primary in history:
+                result.append(f"Brak {'aktualnego odczytu' if professional else 'danych w bieżącym przebiegu'}: {CATALOG[code][0]}.")
             required_ids.add(primary)
         for block in blocks:
             kind = block["type"]
             if kind == "missing_data" or kind == "fact" and block["fact_id"] in required_ids:
                 continue
-            if kind == "analysis":
+            if kind == "analysis" and professional:
+                sentences = []
+                for claim in block["claims"]:
+                    signature = claim["rule"], frozenset(claim["fact_ids"])
+                    if signature not in rendered_claims:
+                        sentences.append(_compose_claim(claim, registry, derived, as_of))
+                        rendered_claims.add(signature)
+                if sentences:
+                    result.append(" ".join(sentences))
+            elif kind == "analysis":
                 result.append(block["text"] + " Podstawa: " + " ".join(
                     render_fact(all_facts[item], as_of=as_of, registry=registry) for item in block["fact_ids"]
                 ))
             elif kind == "comparison":
-                items = [render_fact(registry[item], as_of=as_of, registry=registry) for item in block["fact_ids"]]
-                result.append("\n".join(f"- {item}" for item in items))
+                items = [value for item in block["fact_ids"] if (value := render(item))]
+                if items:
+                    result.append(" ".join(items) if professional else "\n".join(f"- {item}" for item in items))
             else:
-                facts = derived if kind == "derived_fact" else registry
-                result.append(render_fact(facts[block["fact_id"]], as_of=as_of, registry=registry))
+                value = render(block["fact_id"])
+                if value:
+                    result.append(value)
         return "\n\n".join(result)
 
-    return {
-        key: render_blocks(key, blocks) if key != "3" else "\n\n".join(
-            f"- **{label}:** {render_blocks(subsection, blocks[subsection])}"
+    rendered = {
+        key: render_blocks(key, sections[key]) if key != "3" else "\n\n".join(
+            f"- **{label}:** {render_blocks(subsection, sections[key][subsection])}"
             for subsection, label in SECTION_NAMES.items()
-        ) for key, blocks in sections.items()
+        ) for key in ("1", "2", "3", "4", "5")
     }
+    if professional and history:
+        rendered["1"] += "\n\n### Kontekst historyczny\n" + "\n".join(
+            "- " + render_fact(fact, as_of=as_of, registry=registry, professional=True)
+            for fact in history.values()
+        )
+    if professional and not rendered["2"]:
+        rendered["2"] = "Dostępne odczyty nie uzasadniają odrębnego wniosku o ryzyku w tej analizie."
+    return rendered

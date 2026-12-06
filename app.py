@@ -16,6 +16,7 @@ from flask import Flask, send_file
 import config
 from modules.database import EconomyDatabase
 from modules.evaluator import EconomyEvaluator
+from modules.fact_first import REPORT_METADATA_PREFIX
 from modules.sources import PolishEconomySourceChecker
 from modules.storage_v2 import SQLiteV2Storage
 
@@ -57,7 +58,7 @@ def set_storage_v2(storage: Optional[SQLiteV2Storage]):
   _storage_v2 = storage
 
 
-def format_report_html(text: str) -> str:
+def format_report_html(text: str, *, short_links=False) -> str:
   """Bezpiecznie formatuje tekst markdown raportu na HTML.
 
   Stosuje rygorystyczne reguły ochrony przed XSS i formatowania:
@@ -94,17 +95,47 @@ def format_report_html(text: str) -> str:
       trailing = raw_url[-1] + trailing
       raw_url = raw_url[:-1]
 
-    parsed = urlparse(raw_url.replace("&amp;", "&"))
+    try:
+      parsed = urlparse(raw_url.replace("&amp;", "&"))
+    except ValueError:
+      return match.group(0)
     if parsed.scheme in ("http", "https") and parsed.netloc:
       return (
           f'<a href="{raw_url}" target="_blank" rel="noopener noreferrer"'
-          f' style="color: #38658F; text-decoration: underline;">{raw_url}</a>{trailing}'
+          f' style="color: #38658F; text-decoration: underline;">{"Otwórz źródło" if short_links else raw_url}</a>{trailing}'
       )
     return match.group(0)
 
   text = re.sub(r'(https?://[^\s\)<>"\']+)', replace_url, text)
 
-  return text
+  blocks, paragraph, items = [], [], []
+
+  def flush():
+    if paragraph:
+      blocks.append(f"<p>{' '.join(paragraph)}</p>")
+      paragraph.clear()
+    if items:
+      blocks.append("<ul>" + "".join(f"<li>{item}</li>" for item in items) + "</ul>")
+      items.clear()
+
+  for line in text.splitlines():
+    if not line.strip() or line.startswith(("<h1>", "<h2>", "<h3>")):
+      flush()
+      if line:
+        blocks.append(line)
+    elif line.startswith("- "):
+      if paragraph:
+        flush()
+      items.append(line[2:])
+    elif line.startswith("<sup"):
+      flush()
+      blocks.append(f'<p class="source-entry">{line}</p>')
+    else:
+      if items:
+        flush()
+      paragraph.append(line)
+  flush()
+  return "\n".join(blocks)
 
 
 _LOGO_PATH = Path(__file__).resolve().parent / "static" / "logo.png"
@@ -122,9 +153,61 @@ def get_logo_data_uri() -> str:
   return _LOGO_DATA_URI
 
 
+def _report_dashboard(metadata):
+  def safe(value):
+    return html.escape(str(value), quote=True)
+
+  def citation(value):
+    return f"<sup>[{value}]</sup>" if type(value) is int and value > 0 else ""
+
+  cards = "".join(
+      f"<article><p>{safe(item['label'])}</p><strong>{safe(item['value'])}</strong>"
+      f"<small>{safe(item['status'])}</small><small>{safe(item['period'])} {citation(item['citation'])}</small></article>"
+      for item in metadata["kpis"]
+  )
+  figures = []
+  for chart in metadata["charts"]:
+    rows = []
+    for point in chart["points"]:
+      width = max(0, min(100, int(point["width"])))
+      half_width = width / 2
+      left = 50 - half_width if point["negative"] else 50
+      rows.append(
+          f'<li><span>{safe(point["period"])}</span><b>{safe(point["value"])} {citation(point["citation"])}</b>'
+          f'<span class="bar-track" aria-hidden="true"><i style="left:{left}%;width:{half_width}%"></i></span></li>'
+      )
+    figures.append(f'<figure><figcaption>{safe(chart["label"])}</figcaption><ul>{"".join(rows)}</ul></figure>')
+  verified = metadata.get("verified_at")
+  try:
+    timestamp = datetime.fromisoformat(verified).strftime("%d.%m.%Y, %H:%M UTC") if verified else "niedostępny"
+  except (TypeError, ValueError):
+    timestamp = "niedostępny"
+  charts = f'<div class="period-charts">{"".join(figures)}</div>' if figures else ""
+  dashboard = f'<section class="kpi-grid" aria-label="Główne wskaźniki gospodarcze">{cards}</section>{charts}'
+  dates = (
+      f'<p class="verification-time">Publikacja: {safe(metadata.get("publication_date", "niedostępna"))}'
+      f' · Weryfikacja danych: {safe(timestamp)}</p>'
+  )
+  return dashboard, dates
+
+
 def build_html_template(report_text: str, country: str) -> str:
   safe_country = html.escape(str(country or ""), quote=True)
-  formatted_content = format_report_html(report_text)
+  report_title = "Autonomiczny System Analizy Makroekonomicznej"
+  dashboard = ""
+  header_metadata = ""
+  if report_text and report_text.startswith(REPORT_METADATA_PREFIX):
+    metadata, _, content = report_text.partition("\n")
+    try:
+      parsed = json.loads(metadata.removeprefix(REPORT_METADATA_PREFIX))
+      dashboard, header_metadata = _report_dashboard(parsed)
+      report_title = html.escape(str(parsed["title"]))
+      _, _, report_text = content.partition("\n")
+      if report_text.startswith("**Data publikacji analizy:**"):
+        _, _, report_text = report_text.partition("\n")
+    except (ValueError, KeyError, TypeError, OverflowError):
+      dashboard = ""
+  formatted_content = format_report_html(report_text, short_links=True) if dashboard else format_report_html(report_text)
   logo_uri = get_logo_data_uri()
   logo_css = (
       f'.report-logo {{ background-image: url("{logo_uri}"); background-size: contain; background-repeat: no-repeat; background-position: center; width: 100%; height: 100%; display: block; }}'
@@ -218,7 +301,7 @@ def build_html_template(report_text: str, country: str) -> str:
         h3 {{ color: var(--accent-blue); margin-top: 24px; margin-bottom: 12px; font-size: 1.15rem; font-weight: 600; }}
         .report-content {{
             font-size: 1.05rem;
-            white-space: pre-wrap;
+            white-space: normal;
             word-wrap: break-word;
         }}
         .report-content sup {{
@@ -240,6 +323,32 @@ def build_html_template(report_text: str, country: str) -> str:
             border-top: 1px solid var(--border-light);
             padding-top: 24px;
         }}
+        .report-content p {{ margin: 0 0 1rem; }}
+        .report-content ul {{ padding-left: 1.4rem; }}
+        .report-content .source-entry {{ border-top: 1px solid var(--border-light); padding: .65rem 0; margin: 0; }}
+        .analytical-report .header {{
+            background: var(--navy-primary); color: var(--card-white); padding-block: 1.6rem;
+        }}
+        .analytical-report .header h1 {{ color: var(--card-white); }}
+        .analytical-report .header p {{ color: #dae6f2; }}
+        .analytical-report .logo-card {{ width: 90px; height: 90px; }}
+        .analytical-report .header .verification-time {{ color: #dae6f2; font-size: .86rem; margin-top: .5rem; }}
+        .kpi-grid, .period-charts {{ display: grid; gap: .75rem; margin: 1.2rem 0 1.8rem; }}
+        .kpi-grid {{ grid-template-columns: repeat(4, minmax(0, 1fr)); }}
+        .period-charts {{ grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); }}
+        .kpi-grid article, .period-charts figure {{
+            border: 1px solid var(--border-light); border-top: 3px solid var(--accent-blue);
+            margin: 0; padding: 1rem; background: var(--bg-light); border-radius: .25rem;
+        }}
+        .kpi-grid p {{ margin: 0; font-size: .86rem; font-weight: 700; }}
+        .kpi-grid strong {{ display: block; font-size: clamp(1.05rem, 2.4vw, 1.6rem); font-variant-numeric: tabular-nums; }}
+        .kpi-grid small {{ display: block; color: var(--text-muted); line-height: 1.4; }}
+        .period-charts figcaption {{ font-weight: 700; }}
+        .period-charts ul {{ list-style: none; padding: 0; margin: .5rem 0 0; font-size: .85rem; }}
+        .period-charts li {{ display: grid; grid-template-columns: 1fr auto; margin: .6rem 0; }}
+        .bar-track {{ position: relative; grid-column: 1 / -1; height: .35rem; background: var(--border-light); }}
+        .bar-track::before {{ content: ""; position: absolute; top: 0; bottom: 0; left: 50%; border-left: 1px solid var(--text-muted); }}
+        .bar-track i {{ position: absolute; height: 100%; background: var(--accent-blue); }}
         @media (max-width: 768px) {{
             .header {{ padding: 24px 16px; }}
             .header h1 {{ font-size: 1.4rem; }}
@@ -250,16 +359,29 @@ def build_html_template(report_text: str, country: str) -> str:
             h2 {{ font-size: 1.2rem; }}
             h3 {{ font-size: 1.05rem; }}
             .report-content {{ font-size: 0.98rem; }}
+            .kpi-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+        }}
+        @media print {{
+            body, .container {{ background: white; }}
+            .container {{ margin: 0; padding: 0; border: 0; box-shadow: none; }}
+            .header {{ box-shadow: none; padding: 0 0 1rem; }}
+            .analytical-report .header {{ background: white; }}
+            .analytical-report .header h1, .analytical-report .header p {{ color: var(--text-dark); }}
+            .analytical-report .header .verification-time {{ color: var(--text-muted); }}
+            .kpi-grid, figure, .source-entry {{ break-inside: avoid; }}
+            h2, h3 {{ break-after: avoid; }}
         }}
     </style>
 </head>
-<body>
+<body class="{'analytical-report' if dashboard else ''}">
     <header class="header">
         {logo_div}
-        <h1>Autonomiczny System Analizy Makroekonomicznej</h1>
+        <h1>{report_title}</h1>
         <p>Raport z weryfikacją wieloźródłową i aparatem krytycznym</p>
+        {header_metadata}
     </header>
     <div class="container">
+        {dashboard}
         <div class="report-content">{formatted_content}</div>
         <div class="footer">
             Raport wygenerowany dla kraju: {safe_country}

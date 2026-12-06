@@ -58,6 +58,15 @@ def make_candidate(*blocks):
     })
 
 
+def professional_candidate(*claims):
+    block = {"type": "analysis", "claims": list(claims)}
+    return json.dumps({
+        "version": ff.PROFESSIONAL_VERSION,
+        "sections": {"1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
+                     "4": [], "5": []},
+    })
+
+
 def snapshot(candidate, rows=None, citations=None):
     rows = observations() if rows is None else rows
     return {
@@ -272,10 +281,8 @@ def pipeline_for_test(tmp_path, monkeypatch, rows=None):
         monkeypatch.setattr(evaluator, method, unexpected)
     if rows is None:
         rows = observations("CPI")
-        monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: make_candidate(
-            {"type": "analysis", "fact_ids": ["CPI"], "text": next(
-                sentence for sentence, rule in ff.ANALYSIS_RULES.items() if rule == "inflation_positive"
-            )},
+        monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: professional_candidate(
+            {"rule": "inflation_positive", "fact_ids": ["CPI"]},
         ))
     evidence = [RawEvidence(
         evidence_id=row["evidence_id"], source_id=row["source_id"], source_url=row["source_url"],
@@ -286,7 +293,7 @@ def pipeline_for_test(tmp_path, monkeypatch, rows=None):
         field: row[field] for field in ("observation_id", "indicator_code", "value_decimal", "period_start",
                                         "period_end", "frequency", "unit_code", "status", "country_code",
                                         "revision_type", "evidence_id")
-    }) for row in rows]
+    }, metadata={"is_current_table": bool(row.get("is_current_table"))}) for row in rows]
     storage = SQLiteV2Storage(db_path=str(tmp_path / "test.db"))
     pipeline = MacroPipelineV2(db=storage, offline_mode=False, evaluator=evaluator, diagnostics_dir=tmp_path / "logs")
     monkeypatch.setattr(pipeline, "fetch_official_data", lambda _: (evidence, saved_observations, [], []))
@@ -309,9 +316,14 @@ def test_production_live_path_publishes_mocked_fact_first_report(tmp_path, monke
 def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_path, monkeypatch):
     rows = observations("GDP", "GDP_YOY", "UNEMP", "CPI", "HICP", "NBP", "LFS", "EUR", "USD")
     rows[1]["source_url"] += "?metric=yoy"
+    for row in rows:
+        if row["observation_id"] in ("EUR", "USD"):
+            row["period_start"] = row["period_end"] = date.today().isoformat()
+        if row["observation_id"] == "NBP":
+            row["is_current_table"] = True
     expected_codes = {row["indicator_code"] for row in rows}
     pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows)
-    text = "Jeśli złoty osłabnie względem tej waluty, import rozliczany w niej podrożeje w złotych przy niezmienionych cenach dostawcy."
+    text = "Jeśli złoty osłabnie względem tej waluty"
 
     def fake_chat_openai(**kwargs):
         assert kwargs["streaming"] is False
@@ -320,7 +332,7 @@ def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_pat
             context = json.loads(prompt.messages[-1].content.split("\n", 2)[-1])
             assert {fact["indicator_code"] for fact in context["facts"] if not fact["input_ids"]} == expected_codes
             # GPT mentions only EUR. Python is responsible for all nine readouts and citations.
-            return make_candidate({"type": "analysis", "fact_ids": ["EUR"], "text": text})
+            return professional_candidate({"rule": "fx", "fact_ids": ["EUR"]})
 
         return RunnableLambda(fake_response)
 
@@ -333,19 +345,56 @@ def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_pat
     assert published["publication_status"] == "PUBLISHED"
     report_body, bibliography = published["report_markdown"].split("## 6. Źródła danych i Metodologia")
     html = unescape(path.read_text(encoding="utf-8"))
-    assert text in html and "Brak danych w bieżącym przebiegu" not in report_body
+    assert text in html and "Brak aktualnego odczytu" not in report_body
     assert len(bibliography.strip().splitlines()) == 9
     for idx, row in enumerate(sorted(rows, key=lambda row: row["indicator_code"]), 1):
         name, unit, _ = ff.CATALOG[row["indicator_code"]]
         decimal = row["value_decimal"].replace(".", ",")
         symbol = ff.SYMBOLS[unit]
         amount = f"{decimal}{'' if symbol == '%' else ' '}{symbol}"
-        assert f"{name}: {amount} [{idx}]" in report_body
-        assert f"{name}: {amount}" in html
+        if row["indicator_code"] in ff.REFERENCES:
+            name = "Stopa referencyjna NBP"
+        assert f"{name} — {amount}" in report_body
+        assert f"{name} — {amount}" in html
         assert f'href="{row["source_url"]}"' in html
         source_line = next(line for line in bibliography.splitlines() if line.startswith(f"[{idx}] "))
-        for expected in (name, row["period_start"], row["period_end"], row["source_url"]):
+        for expected in (name, row["source_url"]):
             assert expected in source_line
+
+
+def test_professional_analysis_combines_verified_claims_and_deduplicates():
+    rows = observations("CPI", "CPI_PREVIOUS", "GDP_YOY")
+    rows[0]["value_decimal"], rows[1]["value_decimal"] = "2.9", "3.7"
+    first = {"rule": "disinflation", "fact_ids": ["CPI_PREVIOUS", "CPI"]}
+    second = {"rule": "gdp_positive", "fact_ids": ["GDP_YOY"]}
+    candidate = json.loads(professional_candidate(first, second))
+    candidate["sections"]["5"] = candidate["sections"]["2"]
+    rendered = replay_snapshot(snapshot(json.dumps(candidate), rows))
+    assert "ceny nadal rosną" in rendered["2"] and "0,8 p.p." in rendered["2"]
+    assert "Dodatnia dynamika PKB" in rendered["2"]
+    assert "Podstawa" not in rendered["2"] and not rendered["5"]
+    first["rule"] = "deflation"
+    with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
+        replay_snapshot(snapshot(professional_candidate(first, second), rows))
+
+
+def test_professional_overview_keeps_archival_cpi_out_of_current_kpis():
+    rows = observations("CPI", "GDP_YOY", "NBP")
+    rows[0].update(period_start="2025-12-01", period_end="2025-12-31")
+    rows[2].update(period_start="2026-03-05", period_end="2026-03-05", is_current_table=True)
+    citations = ff.build_fact_citations(rows)
+    registry = ff.build_fact_registry(rows, citations, run_id=RUN, as_of=AS_OF)
+    plan = ReportIndicatorPolicy.evaluate(rows, citations, "06.12.2026")
+    requirements = ReportIndicatorPolicy.fact_requirements(plan)
+    overview = ff.report_overview(registry, requirements, as_of=AS_OF, verified_at="")
+    assert overview["kpis"][1]["value"] == "Niedostępny"
+    assert overview["kpis"][2]["period"] == "Od 05.03.2026"
+    assert overview["kpis"][2]["status"] == "Decyzja obowiązująca"
+    rendered = replay_snapshot(snapshot(professional_candidate({"rule": "gdp_positive", "fact_ids": ["GDP_YOY"]}), rows))
+    assert "Brak aktualnego odczytu: Inflacja CPI" in rendered["3"]
+    assert "Kontekst historyczny" in rendered["1"] and "grudzień 2025" in rendered["1"]
+    with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
+        replay_snapshot(snapshot(professional_candidate({"rule": "inflation_positive", "fact_ids": ["CPI"]}), rows))
 
 
 def test_production_live_rejection_saves_replay_and_preserves_existing_html(tmp_path, monkeypatch):

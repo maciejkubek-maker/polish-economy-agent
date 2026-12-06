@@ -21,9 +21,11 @@ from decimal import Decimal
 import json
 from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.error import HTTPError
 
 from modules.connectors.base import (
     BaseConnector,
+    ConnectorException,
     DataNotFoundError,
     MacroObservation,
     RawEvidence,
@@ -590,34 +592,93 @@ class GusConnector(BaseConnector):
         )
 
     def _discover_latest_cpi_period(
-        self, var_id: int = 305, przekroj_id: int = 736
+        self, var_id: int = 305, przekroj_id: Optional[int] = None
     ) -> Tuple[int, int, int]:
         """
         Wyszukuje najnowszy rzeczywiście dostępny odczyt CPI w oficjalnym API GUS DBW.
         Bada okresy wstecz od bieżącego roku bez zgadywania wartości.
         """
-        now_year = datetime.now().year
+        now = datetime.now()
+        now_year = now.year
         for r in range(now_year, now_year - 3, -1):
-            for m in range(12, 0, -1):
-                okres = 246 + m
-                url = (
-                    f"{self.DBW_BASE_URL}/variable/variable-data-section"
-                    f"?id-zmienna={var_id}&id-przekroj={przekroj_id}&id-rok={r}&id-okres={okres}"
-                )
+            section = self._cpi_section(r, przekroj_id)
+            for okres, m in sorted(self.DBW_PERIOD_TO_MONTH.items(), key=lambda item: -item[1]):
+                if okres not in range(247, 259) or (r == now_year and m > now.month):
+                    continue
                 try:
-                    code, payload, _, _ = self._execute_request(url)
-                    if code == 200 and payload:
-                        data = json.loads(payload).get("data", [])
-                        if data and any(
-                            it.get("wartosc") is not None and it.get("id-sposob-prezentacji-miara") == 5
-                            for it in data
-                        ):
-                            return (r, okres, m)
-                except Exception:
-                    pass
+                    self._read_cpi_section(var_id, section, r, okres, True)
+                except DataNotFoundError:
+                    continue
+                return (r, okres, m)
         raise DataNotFoundError(
             f"Nie znaleziono dostępnych odczytów CPI w oficjalnym API GUS DBW dla zmienna={var_id}, przekroj={przekroj_id} (badano lata {now_year}-{now_year - 2})"
         )
+
+    @staticmethod
+    def _cpi_section(year, requested):
+        # Official DBW variable-section-periods for variable 305. COICOP 2018 starts in 2026.
+        # 1722 publishes the all-items/households total; 1698 lists the position in metadata
+        # but does not publish that aggregate in the monthly data examined.
+        return requested if requested is not None else (1722 if year >= 2026 else 736)
+
+    def _read_cpi_section(self, var_id, section, year, period, annual_measure):
+        base_url = (
+            f"{self.DBW_BASE_URL}/variable/variable-data-section"
+            f"?id-zmienna={var_id}&id-przekroj={section}&id-rok={year}&id-okres={period}"
+        )
+        page = 0
+        matched = []
+        while True:
+            url = base_url if self.offline_mode else f"{base_url}&ile-na-stronie=5000&numer-strony={page}&lang=pl"
+            try:
+                status, payload, digest, retrieved = self._execute_request(url)
+            except DataNotFoundError as error:
+                cause = error.__cause__
+                if isinstance(cause, HTTPError) and cause.code == 400:
+                    raise VariableNotMappedError(f"DBW odrzuciło parametry CPI (HTTP 400): {url}") from error
+                if page:
+                    raise ConnectorException(f"Brak strony {page} odpowiedzi DBW CPI: {url}") from error
+                if not self.offline_mode:
+                    raise
+                status, payload, digest, retrieved = self._execute_request(f"{self.DBW_BASE_URL}/data/data-data")
+            except ConnectorException:
+                if not self.offline_mode:
+                    raise
+                status, payload, digest, retrieved = self._execute_request(f"{self.DBW_BASE_URL}/data/data-data")
+            if status == 404 and not page:
+                raise DataNotFoundError(f"Brak publikacji CPI: {url}")
+            if status == 400:
+                raise VariableNotMappedError(f"DBW odrzuciło parametry CPI (HTTP 400): {url}")
+            if status != 200:
+                raise ConnectorException(f"Błąd API DBW CPI (HTTP {status}): {url}")
+            try:
+                document = json.loads(payload, parse_float=Decimal)
+                rows = document["data"]
+                pages = document.get("page-count", 1)
+                if not isinstance(rows, list) or type(pages) is not int or pages < 0:
+                    raise ValueError("niepoprawna lista danych lub paginacja")
+            except (ValueError, KeyError, TypeError) as error:
+                raise ValidationError(f"Błąd parsowania JSON z GUS DBW CPI ({url}): {error}") from error
+            if not rows and not page:
+                raise DataNotFoundError(f"Brak publikacji CPI: {url}")
+            if section in (1698, 1722) or any("id-pozycja-1" in item for item in rows):
+                group_total = 14916914 if section in (1698, 1722) else 6656078
+                rows = [item for item in rows if {
+                    item.get("id-pozycja-1"), item.get("id-pozycja-2"), item.get("id-pozycja-3")
+                } == {33617, group_total, 6902025}]
+            if annual_measure:
+                rows = [item for item in rows if item.get("id-sposob-prezentacji-miara") == 5]
+            matched.extend((item, url, status, payload, digest, retrieved) for item in rows)
+            page += 1
+            if page >= pages:
+                break
+        if not matched:
+            raise ValidationError("Nie znaleziono wymaganego sposobu prezentacji CPI r/r (id-sposob-prezentacji-miara=5) dla Polski ogółem.")
+        if len(matched) != 1:
+            raise ValidationError("Niejednoznaczna odpowiedź GUS DBW: wiele rekordów CPI dla tego przekroju i miary")
+        if matched[0][0].get("wartosc") is None:
+            raise DataNotFoundError("Brak wartości liczbowej 'wartosc' w odpowiedzi GUS DBW CPI")
+        return matched[0]
 
     def _discover_latest_unemployment_period(
         self, var_id: int = 875, przekroj_id: int = 143, position_id: int = 33617
@@ -809,7 +870,7 @@ class GusConnector(BaseConnector):
         okres_id: Optional[int] = None,
         month: Optional[int] = None,
         var_id: int = 305,
-        przekroj_id: int = 736,
+        przekroj_id: Optional[int] = None,
         is_index_base_100: bool = True,
         as_percentage_change: bool = True,
     ) -> Tuple[RawEvidence, MacroObservation]:
@@ -819,6 +880,8 @@ class GusConnector(BaseConnector):
         rzeczywiście dostępny odczyt z oficjalnego API.
         Weryfikuje identyfikator zmiennej, przekrój, okres, rok i jednostkę w oficjalnej odpowiedzi.
         """
+        if not self.offline_mode and (var_id != 305 or przekroj_id not in (None, 736, 1722)):
+            raise VariableNotMappedError("Brak potwierdzonego mapowania krajowego CPI dla podanej zmiennej lub przekroju DBW.")
         if rok is None or okres_id is None:
             if self.offline_mode:
                 rok = 2026 if rok is None else rok
@@ -838,45 +901,10 @@ class GusConnector(BaseConnector):
         if rok_int < 1990 or rok_int > 2050:
             raise ValidationError(f"Nieprawidłowy rok dla GUS DBW: {rok}")
 
-        url = (
-            f"{self.DBW_BASE_URL}/variable/variable-data-section"
-            f"?id-zmienna={var_id}&id-przekroj={przekroj_id}&id-rok={rok_int}&id-okres={okres_id}"
+        przekroj_id = 736 if self.offline_mode and przekroj_id is None else self._cpi_section(rok_int, przekroj_id)
+        item, url, status_code, payload_text, content_hash, retrieved_at_utc = self._read_cpi_section(
+            var_id, przekroj_id, rok_int, okres_id, as_percentage_change and is_index_base_100,
         )
-
-        try:
-            status_code, payload_text, content_hash, retrieved_at_utc = self._execute_request(url)
-        except Exception:
-            if self.offline_mode:
-                fallback_url = f"{self.DBW_BASE_URL}/data/data-data"
-                status_code, payload_text, content_hash, retrieved_at_utc = self._execute_request(fallback_url)
-            else:
-                raise
-
-        try:
-            data = json.loads(payload_text)
-        except json.JSONDecodeError as err:
-            raise ValidationError(f"Błąd parsowania JSON z GUS DBW CPI ({url}): {str(err)}") from err
-
-        data_list = data.get("data", [])
-        if not data_list:
-            raise DataNotFoundError(
-                f"Brak danych w GUS DBW dla zmienna={var_id}, przekroj={przekroj_id}, rok={rok_int}, okres={okres_id}"
-            )
-
-        item = None
-        if as_percentage_change and is_index_base_100:
-            item = next((it for it in data_list if it.get("id-sposob-prezentacji-miara") == 5), None)
-            if item is None:
-                present_ids = [it.get("id-sposob-prezentacji-miara") for it in data_list]
-                raise ValidationError(
-                    "Nie znaleziono wymaganego sposobu prezentacji CPI r/r "
-                    "(id-sposob-prezentacji-miara=5, analogiczny okres roku poprzedniego = 100) w odpowiedzi GUS DBW. "
-                    f"Dostępne pozycje: {present_ids}. Zakaz zgadywania metodologii."
-                )
-        else:
-            if len(data_list) > 1:
-                raise ValidationError("Niejednoznaczna odpowiedź GUS DBW: wiele rekordów bez określonej miary")
-            item = data_list[0]
 
         # Weryfikacja identyfikatora zmiennej
         item_var_id = item.get("id-zmienna")
@@ -931,7 +959,7 @@ class GusConnector(BaseConnector):
             val_calc = dec_val
             unit = "PCT"
 
-        val_str = self.validate_value(val_calc)
+        val_str = self.validate_value(val_calc.normalize())
         unit_code = self.validate_unit(unit)
         p_start = f"{rok_int:04d}-{resolved_month:02d}-01"
         last_day = calendar.monthrange(rok_int, resolved_month)[1]

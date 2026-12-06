@@ -78,19 +78,33 @@ class ReportIndicatorPolicy:
         return 210 if is_quarterly else 14 if is_daily else 105
 
     @classmethod
-    def fact_freshness(cls, fact, as_of, registry):
-        if fact.frequency == "ANNUAL":
-            return ", roczna baza odniesienia"
+    def fact_status(cls, fact, as_of, registry):
         lag = (as_of - fact.period_end).days
+        if lag < 0:
+            return FreshnessStatus.MISSING
+        if fact.frequency == "ANNUAL":
+            return FreshnessStatus.ANNUAL_HISTORICAL
         references = ("PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF", "PL_INTEREST_RATE_REFERENCE")
         if fact.indicator_code in references:
             has_newer = any(other.indicator_code in references and other.period_start > fact.period_start
                             for other in registry.values())
-            return (", obowiązująca decyzja RPP" if not has_newer and (fact.effective or lag <= 90)
-                    else ", decyzja archiwalna")
+            return FreshnessStatus.EFFECTIVE if not has_newer and fact.effective else FreshnessStatus.ARCHIVAL
         if lag > cls.max_lag_days(fact.frequency == "QUARTERLY", fact.frequency == "DAILY"):
-            return ", odczyt archiwalny"
-        return ""
+            return FreshnessStatus.ARCHIVAL
+        return FreshnessStatus.CURRENT
+
+    @classmethod
+    def fact_freshness(cls, fact, as_of, registry):
+        status = cls.fact_status(fact, as_of, registry)
+        if status == FreshnessStatus.ARCHIVAL and fact.indicator_code in (
+            "PL_NBP_REFERENCE_RATE", "PL_POLICY_RATE_REF", "PL_INTEREST_RATE_REFERENCE",
+        ):
+            return ", brak potwierdzenia obowiązywania"
+        return {
+            FreshnessStatus.EFFECTIVE: ", obowiązująca decyzja RPP",
+            FreshnessStatus.ARCHIVAL: ", odczyt archiwalny",
+            FreshnessStatus.ANNUAL_HISTORICAL: ", roczna baza odniesienia",
+        }.get(status, "")
 
     @staticmethod
     def fact_requirements(plan):
@@ -344,9 +358,7 @@ class ReportIndicatorPolicy:
                     and is_run_valid
                 )
                 days_since_decision = (now_dt - start_dt).days if start_dt else 9999
-                is_recent = days_since_decision <= 90
-
-                if not has_newer_decision and (is_confirmed_current_table or is_recent):
+                if not has_newer_decision and is_confirmed_current_table:
                     status_note = f"Oficjalna stopa referencyjna NBP obowiązująca od {p_start} r. do kolejnej decyzji RPP."
                     return EvaluatedIndicator(
                         indicator_code=code,
