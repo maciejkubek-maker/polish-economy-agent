@@ -72,6 +72,7 @@ def _make_evidence_and_obs(code: str, val: str, period_start: str = "2025-12-01"
 # ==============================================================================
 # TEST A: RUN_258c9a14a4be (CPI 2.3% w oficjalnej bazie vs 3.1% z Tavily)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_a_run_258c9a14a4be_cpi_tavily_vs_official(tmp_path, monkeypatch):
     """Oficjalny CPI to 2.3% (XII 2025). Tavily podaje 3.1%. Próba podania 3.1% jako oficjalnego CPI musi zostać odrzucona."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -134,6 +135,7 @@ def test_case_a_run_258c9a14a4be_cpi_tavily_vs_official(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST B: RUN_89f71ad08c71 (Bibliografia programowa z rejestru źródeł)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_b_run_89f71ad08c71_programmatic_bibliography(tmp_path, monkeypatch):
     """GPT podaje ogólny adres domeny zamiast pełnego URL; sekcja 6 jest budowana programowo z dokładnym URL."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -181,6 +183,7 @@ def test_case_b_run_89f71ad08c71_programmatic_bibliography(tmp_path, monkeypatch
 # ==============================================================================
 # TEST C: Wiele oficjalnych wartości w jednej linii z różnymi przypisami
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_c_multi_claim_single_line(tmp_path, monkeypatch):
     """Pojedyncza linia zawierająca wiele liczb i odrębne przypisy nie może być fałszywie odrzucona przez walidator."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -351,6 +354,7 @@ Werdykt.
 # ==============================================================================
 # TEST G: Brak bieżącego CPI przy dostępnych danych historycznych (kontrola lagów)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_g_historical_cpi_lag_disclosure(tmp_path, monkeypatch):
     """Data raportu to 04.11.2026, a ostatni odczyt CPI to grudzień 2025. W prompt kontekście musi pojawić się ostrzeżenie o lagu."""
     db = SQLiteV2Storage(db_path=str(tmp_path / "case_g.db"))
@@ -395,6 +399,7 @@ def test_case_g_historical_cpi_lag_disclosure(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST H: Błąd GPT, timeout, błąd klucza i odrzucenie walidatora bez fallbacku
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 @pytest.mark.parametrize("error_type, exc_to_raise, expected_mode", [
     ("api_error", RuntimeError("OpenAI quota exceeded"), "GPT_API_ERROR"),
     ("timeout", TimeoutError("Request timed out after 30s"), "GPT_API_ERROR"),
@@ -432,6 +437,7 @@ def test_case_h_gpt_errors_fail_cleanly_without_fallback(tmp_path, monkeypatch, 
 # ==============================================================================
 # TEST I: Awaria zapisu do SQLite lub HTML (kontrola atomowości)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_i_atomic_sqlite_or_html_write_failure(tmp_path, monkeypatch):
     """Gdy zapis do SQLite ulegnie awarii, plik HTML nie może pozostać na dysku, a stan musi być spójny."""
     db = SQLiteV2Storage(db_path=str(tmp_path / "case_i.db"))
@@ -565,6 +571,7 @@ def test_case_m_logo_contrast_palette_and_responsiveness():
 # ==============================================================================
 # TEST N: Brak automatycznego fallbacku we wszystkich ścieżkach wykonania
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_case_n_no_automatic_fallback_across_all_paths(tmp_path, monkeypatch):
     """W trybie live ani błąd API, ani błąd walidacji nie mogą uruchomić _build_deterministic_v2_report."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -600,6 +607,7 @@ def test_case_n_no_automatic_fallback_across_all_paths(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST O: Awaria os.replace() - procedura odzyskiwania i weryfikacja Flask
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_os_replace_failure_recovery_and_flask_status(tmp_path, monkeypatch):
     """Awaria os.replace() wycofuje raport z SQLite (delete_report), czyści plik .tmp,
     a Flask / wyświetla STATUS: FAILED i nie serwuje niespójnego raportu."""
@@ -677,6 +685,7 @@ def test_os_replace_failure_recovery_and_flask_status(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST P: Tavily - sanityzacja liczb i ochrona przed prompt injection
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_tavily_prompt_injection_and_numeric_sanitization(tmp_path, monkeypatch):
     """Wycinki Tavily są sanityzowane z liczb/procentów oraz prób prompt injection,
     a próba zgłoszenia 3.1% lub 10% jest deterministycznie odrzucana."""
@@ -742,6 +751,7 @@ def test_tavily_prompt_injection_and_numeric_sanitization(tmp_path, monkeypatch)
 # ==============================================================================
 # TEST Q: Ustrukturyzowany JSON oraz wiele liczb w jednym akapicie
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_structured_claims_json_and_multi_number_paragraph(tmp_path, monkeypatch):
     """Model zwracający ustrukturyzowany JSON z twierdzeniami przechodzi deterministyczną walidację
     nawet gdy akapit zawiera wiele liczb i odrębnych przypisów."""
@@ -789,6 +799,7 @@ def test_structured_claims_json_and_multi_number_paragraph(tmp_path, monkeypatch
 # ==============================================================================
 # TEST R: Awaria procedury rollbacku (delete_report exception) i stan FAILED
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_publication_rollback_failure_marks_report_failed(tmp_path, monkeypatch):
     """Nawet gdy usunięcie rekordu z bazy (delete_report) rzuci wyjątek podczas awarii publikacji,
     raport ma status publication_status='FAILED', get_latest_report go ignoruje, a Flask wyświetla FAILED."""
@@ -908,6 +919,7 @@ def test_startup_recovery_transitions_pending_to_failed(tmp_path):
 # ==============================================================================
 # TEST T: Dokładna zgodność okresu - brak wyjątku dla 2026-10-01 (Bloker 1)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_period_exact_match_rejects_2026_10_01_mismatch(tmp_path, monkeypatch):
     """Obserwacja zaczynająca się dokładnie 2026-10-01 musi zostać odrzucona przy niepoprawnym okresie w JSON."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -967,6 +979,7 @@ def test_period_exact_match_rejects_2026_10_01_mismatch(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST U: Identyczne wartości, różne wskaźniki i błędny przypis w treści (Bloker 2)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_regression_identical_values_wrong_footnote_in_content(tmp_path, monkeypatch):
     """Dwa różne wskaźniki o identycznej wartości (np. CPI 5.0% i bezrobocie 5.0%).
     Błędny przypis w sekcji raportu musi zostać bezwzględnie odrzucony, a poprawny zaakceptowany."""
@@ -1106,6 +1119,7 @@ def test_regression_identical_values_wrong_footnote_in_content(tmp_path, monkeyp
 # ==============================================================================
 # TEST V: mark_report_published zwraca False - publikacja FAILED (Bloker 3)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_mark_report_published_false_fails_publication(tmp_path, monkeypatch):
     """Gdy mark_report_published zwraca False, publikacja musi zakończyć się FAILED; nie zwracać sukcesu."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -1161,6 +1175,7 @@ def test_mark_report_published_false_fails_publication(tmp_path, monkeypatch):
 # ==============================================================================
 # TEST W: mark_report_published dla nieobecnego rekordu zwraca False i FAILED (Bloker 3)
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_mark_report_published_missing_record_returns_false_and_fails(tmp_path, monkeypatch):
     """mark_report_published dla nieobecnego rekordu zwraca False oraz próba publikacji kończy się FAILED."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -1221,6 +1236,7 @@ def test_mark_report_published_missing_record_returns_false_and_fails(tmp_path, 
 # ==============================================================================
 # TEST X: PKB Polski i UE - identyczna wartość, podmiana przypisu kończy się FAILED
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_regression_pl_vs_eu_gdp_identical_values_swapped_footnote_fails(tmp_path, monkeypatch):
     """PKB Polski (PL_GDP_YOY) i UE (EU_GDP_YOY) mają identyczną wartość (np. 2.5%).
     Podmiana przypisu (przypisanie źródła unijnego do polskiego PKB) musi kończyć się FAILED."""
@@ -1366,6 +1382,7 @@ def test_regression_pl_vs_eu_gdp_identical_values_swapped_footnote_fails(tmp_pat
 # ==============================================================================
 # TEST Y: HICP Polski i UE - identyczna wartość, podmiana przypisu kończy się FAILED
 # ==============================================================================
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_regression_pl_vs_eu_hicp_identical_values_swapped_footnote_fails(tmp_path, monkeypatch):
     """Inflacja HICP w Polsce (PL_HICP_YOY) i w UE (EU_HICP_YOY) mają identyczną wartość (np. 3.2%).
     Podmiana przypisu musi kończyć się FAILED ze statusem GPT_VALIDATION_REJECTED."""

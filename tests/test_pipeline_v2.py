@@ -388,6 +388,7 @@ def test_report_uses_only_latest_observations_from_its_run(temp_v2_db):
     assert latest[0]["run_id"] == live_run
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_invalid_live_ai_report_rejected_without_fallback(temp_v2_db, monkeypatch, tmp_path):
     """Odrzucony raport AI w trybie live powoduje blad - zakaz deterministycznego fallbacku w trybie live."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -475,7 +476,7 @@ Brak.
     assert temp_v2_db.count_table("reports") == 0
     assert report_html_file.read_text(encoding="utf-8") == "old valid report"
 
-def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypatch):
+def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypatch, tmp_path):
     """Poprawna analiza może cytować podzbiór źródeł i zachowuje tryb AI."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
     run_id = temp_v2_db.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
@@ -513,36 +514,25 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
             evidence_id=evidence.evidence_id,
         ), run_id=run_id)
 
+    block = {"type": "fact", "fact_id": "OBS_TEST_EUR"}
     valid_report = json.dumps({
-        "claims": [
-            {
-                "indicator_code": "PL_FX_EUR_PLN",
-                "observation_id": "OBS_TEST_EUR",
-                "value_decimal": "4.3955",
-                "unit_code": "EUR_PLN",
-                "period_start": "2026-10-30",
-                "period_end": "2026-10-30",
-                "citation_idx": 1,
-            }
-        ],
+        "version": "fact-first-v3",
         "sections": {
-            "1": "Kurs EUR/PLN wyniósł 4.3955 zł [1].",
-            "2": "Pojedynczy odczyt nie stanowi prognozy kursowej.",
-            "3": "- **Kredyty i Raty:** Brak danych.\n- **Ceny i Zakupy:** Zmiany kursu mogą wpływać na ceny importu.\n- **Praca i Zarobki:** Brak danych.",
-            "4": "Odczyt może wspierać bieżące rozliczenia, ale nie przewiduje przyszłości.",
-            "5": "Wniosek ogranicza się do zweryfikowanej obserwacji.",
-        }
+            "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
+            "4": [block], "5": [],
+        },
     })
     evaluator = EconomyEvaluator()
     monkeypatch.setattr(
         evaluator,
-        "_run_llm_synthesis",
+        "_run_fact_first_synthesis",
         lambda *args, **kwargs: valid_report,
     )
     pipeline = MacroPipelineV2(
         db=temp_v2_db,
         offline_mode=False,
         evaluator=evaluator,
+        diagnostics_dir=tmp_path / "logs",
     )
 
     report_id, report_markdown, _ = pipeline.generate_and_archive_report(
@@ -554,13 +544,13 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
     metadata = json.loads(stored["model_metadata_json"])
 
     assert stored["report_id"] == report_id
-    assert "analiza online zweryfikowana" in report_markdown
+    assert "analiza online fact-first" in report_markdown
     assert "deterministyczny fallback trybu live" not in report_markdown
     assert metadata["generation_mode"] == "LIVE_AI_VALIDATED"
     assert "USD/2026-10-30" not in report_markdown
 
 
-def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(temp_v2_db, monkeypatch):
+def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(temp_v2_db, monkeypatch, tmp_path):
     """
     Test regresyjny odpowiadający faktycznemu wynikowi GPT z przebiegu RUN_89f71ad08c71:
     GPT wygenerował pełny raport z poprawnymi numerami przypisów [N], ale w sekcji 6 podał
@@ -624,42 +614,22 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
         evidence_id=evi_fx.evidence_id,
     ), run_id=run_id)
 
+    block = {"type": "comparison", "fact_ids": ["OBS_CPI_REG", "OBS_FX_REG"]}
     gpt_candidate_output = json.dumps({
-        "claims": [
-            {
-                "indicator_code": "PL_CPI_YOY",
-                "observation_id": "OBS_CPI_REG",
-                "value_decimal": "3.1",
-                "unit_code": "PCT",
-                "period_start": "2025-12-01",
-                "period_end": "2025-12-31",
-                "citation_idx": 1,
-            },
-            {
-                "indicator_code": "PL_FX_EUR_PLN",
-                "observation_id": "OBS_FX_REG",
-                "value_decimal": "4.3955",
-                "unit_code": "EUR_PLN",
-                "period_start": "2026-10-30",
-                "period_end": "2026-10-30",
-                "citation_idx": 2,
-            }
-        ],
+        "version": "fact-first-v3",
         "sections": {
-            "1": "Inflacja CPI wyniosła 3.1% [1], a kurs walutowy EUR/PLN ukształtował się na poziomie 4.3955 zł [2].",
-            "2": "Pojedyncze odczyty nie stanowią podstawy do kategorycznych projekcji przyszłych decyzji.",
-            "3": "- **Kredyty i Raty:** Brak danych o bezpośredniej decyzji.\n- **Ceny i Zakupy:** Wskaźnik cen CPI ukształtował się na poziomie 3.1% [1].\n- **Praca i Zarobki:** Brak danych.",
-            "4": "Kurs walutowy 4.3955 zł [2] wpływa na koszty importu i rozliczenia handlowe.",
-            "5": "Analiza opiera się na zweryfikowanych obserwacjach oficjalnych.",
-        }
+            "1": [], "2": [block], "3": {"credits": [], "prices": [], "employment": []},
+            "4": [block], "5": [],
+        },
     })
     evaluator = EconomyEvaluator()
-    monkeypatch.setattr(evaluator, "_run_llm_synthesis", lambda *args, **kwargs: gpt_candidate_output)
+    monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args, **kwargs: gpt_candidate_output)
 
     pipeline = MacroPipelineV2(
         db=temp_v2_db,
         offline_mode=False,
         evaluator=evaluator,
+        diagnostics_dir=tmp_path / "logs",
     )
 
     report_id, report_markdown, _ = pipeline.generate_and_archive_report(
@@ -670,7 +640,7 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
 
     # Weryfikacja: raport został zaakceptowany w trybie LIVE_AI_VALIDATED
     assert report_id is not None
-    assert "analiza online zweryfikowana" in report_markdown
+    assert "analiza online fact-first" in report_markdown
 
     # Weryfikacja: końcowy raport zawiera bezpośrednie oficjalne URL-e zbudowane programowo
     assert exact_cpi_url in report_markdown
@@ -685,8 +655,8 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
     assert metadata["generation_mode"] == "LIVE_AI_VALIDATED"
 
 
-def test_gpt_report_uses_gpt4o_with_terminal_streaming(monkeypatch):
-    """Synteza raportu korzysta wyłącznie z GPT-4o i streamingu LangChain."""
+def test_fact_first_synthesis_uses_configured_model_without_terminal_streaming(monkeypatch):
+    """Synteza fact-first używa skonfigurowanego modelu bez wypisywania odpowiedzi."""
     captured = {}
 
     def fake_chat_openai(**kwargs):
@@ -695,25 +665,23 @@ def test_gpt_report_uses_gpt4o_with_terminal_streaming(monkeypatch):
 
     monkeypatch.setattr(evaluator_module, "ChatOpenAI", fake_chat_openai)
 
-    report = EconomyEvaluator()._run_llm_synthesis(
+    report = EconomyEvaluator()._run_fact_first_synthesis(
         country="Polska",
-        report_date="02.11.2026",
-        periods_summary="październik 2026",
-        chronological_context="zweryfikowane dane",
-        allow_fallback=False,
+        context={"facts": []},
     )
 
     assert report == "poprawny raport GPT"
     expected_model = getattr(config, "OPENAI_MODEL", getattr(config, "DEFAULT_OPENAI_MODEL", "gpt-6-sol"))
     assert captured["model"] == expected_model
-    assert captured["streaming"] is True
-    assert len(captured["callbacks"]) == 1
+    assert captured["streaming"] is False
+    assert "callbacks" not in captured
     if not any(r in expected_model.lower() for r in ("sol", "astra", "luna", "o1", "o3", "o4")):
         assert captured["temperature"] == 0.2
     else:
         assert "temperature" not in captured
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_gpt_api_error_in_live_mode_fails_safely_without_fallback(temp_v2_db, monkeypatch, tmp_path):
     """Blad API GPT w trybie live powoduje bezpieczna awarie potoku bez zapisu raportu ani wycieku sekretow."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)

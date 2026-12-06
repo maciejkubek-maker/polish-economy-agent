@@ -867,6 +867,7 @@ def test_matrix_invalid_json_fails():
         _run_validation(evaluator, "INVALID { JSON ...", citations, obs)
 
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_matrix_gpt_api_error_fails_without_fallback(tmp_path, monkeypatch):
     """Błąd wywołania API GPT w pipeline_v2 kończy się statusem FAILED bez włączania fallbacku deterministycznego."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
@@ -985,6 +986,7 @@ def test_safe_quarantine_current_observations_without_affecting_append_only(tmp_
 # ETAP 5: PEŁNY INTEGRACYJNY TEST OFFLINE E2E ZE WSZYSTKIMI WSKAŹNIKAMI I FLASKIEM
 # ==============================================================================
 
+@pytest.mark.usefixtures("legacy_report_contract")
 def test_full_offline_e2e_all_indicators_pipeline_to_flask(tmp_path, monkeypatch):
     """Kompletny test integracyjny offline:
     1. Rejestracja 9 wskaźników makro (CPI, HICP, PKB r/r, PKB kw/kw, BAEL, Rejestrowane, Stopa NBP, EUR/PLN, USD/PLN).

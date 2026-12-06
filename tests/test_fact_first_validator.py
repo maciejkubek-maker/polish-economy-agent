@@ -1,0 +1,319 @@
+from datetime import date
+from decimal import Decimal
+import json
+import os
+
+import pytest
+
+import config
+from modules import fact_first as ff
+from modules.connectors.base import MacroObservation, RawEvidence
+from modules.diagnostics import PipelineDiagnostics
+from modules.evaluator import EconomyEvaluator
+from modules.pipeline_v2 import MacroPipelineV2
+from modules.replay_validator import replay_snapshot
+from modules.report_indicator_policy import ReportIndicatorPolicy
+from modules.storage_v2 import SQLiteV2Storage
+
+RUN = "RUN_0bebdc88da89"
+AS_OF = date(2026, 12, 6)
+RAW_FACTS = {
+    "GDP": ("PL_GDP_QOQ", "0.8", "2026-07-01", "2026-09-30", "QUARTERLY", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat/gdp"),
+    "GDP_YOY": ("PL_GDP_YOY", "2.6", "2026-07-01", "2026-09-30", "QUARTERLY", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat/gdp"),
+    "UNEMP": ("PL_UNEMPLOYMENT_REGISTERED_RATE", "5.8", "2026-10-01", "2026-10-31", "MONTHLY", "SRC_GUS_DBW", "https://api-dbw.stat.gov.pl/unemployment"),
+    "CPI": ("PL_CPI_YOY", "3.7", "2026-10-01", "2026-10-31", "MONTHLY", "SRC_GUS_DBW", "https://api-dbw.stat.gov.pl/cpi"),
+    "CPI_PREVIOUS": ("PL_CPI_YOY", "3.2", "2026-09-01", "2026-09-30", "MONTHLY", "SRC_GUS_DBW", "https://api-dbw.stat.gov.pl/cpi"),
+    "HICP": ("PL_HICP_YOY", "3.7", "2026-10-01", "2026-10-31", "MONTHLY", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat/hicp"),
+    "NBP": ("PL_NBP_REFERENCE_RATE", "4.00", "2026-10-05", "2026-10-05", "IRREGULAR", "SRC_NBP", "https://static.nbp.pl/rates"),
+}
+
+
+def observations(*ids):
+    rows = []
+    for key in ids or RAW_FACTS:
+        code, amount, start, end, frequency, source, url = RAW_FACTS[key]
+        rows.append({
+            "observation_id": key, "indicator_code": code, "value_decimal": amount,
+            "period_start": start, "period_end": end, "frequency": frequency, "source_id": source,
+            "source_url": url, "evidence_id": f"EVI_{key}", "unit_code": "PCT", "status": "VERIFIED",
+            "country_code": "PL", "run_id": RUN, "revision_type": "FINAL",
+        })
+    return rows
+
+
+def make_candidate(*blocks):
+    return json.dumps({
+        "version": ff.VERSION, "sections": {
+            "1": [], "2": list(blocks), "3": {"credits": [], "prices": [], "employment": []},
+            "4": list(blocks), "5": [],
+        },
+    })
+
+
+def snapshot(candidate, rows=None, citations=None):
+    rows = observations() if rows is None else rows
+    return {
+        "observations": rows, "citations": ff.build_fact_citations(rows) if citations is None else citations,
+        "as_of": AS_OF.isoformat(), "version": ff.VERSION, "run_id": RUN, "candidate": candidate,
+    }
+
+
+def test_run_0bebdc88da89_reconstructed_attribution():
+    """Rekonstrukcja odrzuconego przypisania [4]. Pełna odpowiedź GPT jest niedostępna."""
+    rows = observations("GDP", "UNEMP")
+    citations = ff.build_fact_citations(rows)
+    citations[0]["idx"], citations[1]["idx"] = 4, 10
+    rendered = replay_snapshot(snapshot(
+        make_candidate({"type": "comparison", "fact_ids": ["GDP", "UNEMP"]}), rows, citations,
+    ))
+    assert "PKB kw/kw Polska: 0,8% [4]" in rendered["2"]
+    assert "Stopa bezrobocia rejestrowanego: 5,8% [10]" in rendered["2"]
+
+
+@pytest.mark.parametrize("ids", [
+    ["CPI", "HICP"], ["UNEMP", "NBP"], ["CPI", "UNEMP", "NBP"], ["CPI_PREVIOUS", "CPI"],
+])
+def test_comparison_preserves_each_observation_and_citation(ids):
+    data = snapshot(make_candidate({"type": "comparison", "fact_ids": ids}))
+    rendered = replay_snapshot(data)
+    expected = [citation for citation in data["citations"] if citation["observation_id"] in ids]
+    for citation in expected:
+        assert f"{citation['indicator_name']}: {citation['value_decimal'].replace('.', ',')}% [{citation['idx']}]" in rendered["2"]
+        assert citation["period_start"] in rendered["2"]
+    assert "CPI r/r" in rendered["3"] and "HICP" not in rendered["3"]
+    assert "Dynamika PKB r/r" in rendered["1"] and "Dynamika PKB r/r" in rendered["5"]
+
+
+def test_immutable_registry_and_decimal_derivation():
+    rows = observations()
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    with pytest.raises(TypeError):
+        registry["unknown"] = registry["NBP"]
+    derived = ff.build_derived_facts(registry, as_of=AS_OF)
+    key = "DERIVED_PL_REAL_INTEREST_RATE"
+    assert derived[key].value_decimal == Decimal("0.30")
+    assert derived[key].unit_code == "PP"
+    assert derived[key].input_ids == ("NBP", "CPI")
+    assert derived[key].citations == registry["NBP"].citations + registry["CPI"].citations
+    rendered = replay_snapshot(snapshot(make_candidate({"type": "derived_fact", "fact_id": key})))
+    assert "0,30 p.p. [7] [4]" in rendered["2"]
+    assert "NBP: 2026-10-05, CPI: 2026-10-01 – 2026-10-31" in rendered["2"]
+    block = {"type": "analysis", "fact_ids": [key],
+             "text": "Po odjęciu odczytu CPI od stopy referencyjnej wynik jest dodatni."}
+    assert "0,30 p.p. [7] [4]" in replay_snapshot(snapshot(make_candidate(block)))["2"]
+
+
+@pytest.mark.parametrize(("field", "value", "code"), [
+    ("observation_id", "OBS_LEGACY", "INVALID_OBSERVATION"),
+    ("observation_id", "DERIVED_PL_REAL_INTEREST_RATE", "INVALID_OBSERVATION"),
+    ("run_id", "RUN_OLDER", "UNVERIFIED_OBSERVATION"),
+    ("status", "CONFLICT", "UNVERIFIED_OBSERVATION"),
+    ("unit_code", "PP", "INVALID_UNIT"),
+    ("period_start", "2026-10-02", "INVALID_PERIOD"),
+    ("period_end", "2027-10-31", "INVALID_PERIOD"),
+    ("frequency", "IRREGULAR", "INVALID_PERIOD"),
+    ("source_id", "SRC_TAVILY", "INVALID_SOURCE"),
+    ("source_id", "SRC_NBP", "INVALID_SOURCE"),
+    ("source_url", "https://api-dbw.stat.gov.pl.example.org/cpi", "INVALID_SOURCE"),
+    ("value_decimal", "NaN", "INVALID_VALUE"),
+])
+def test_refuses_untrusted_observations(field, value, code):
+    rows = observations("CPI")
+    rows[0][field] = value
+    with pytest.raises(ff.FactValidationError, match=code):
+        replay_snapshot(snapshot(make_candidate({"type": "fact", "fact_id": "CPI"}), rows))
+
+
+def test_rejects_mismatched_citation_for_same_indicator():
+    rows = observations("CPI", "CPI_PREVIOUS")
+    citations = ff.build_fact_citations(rows)
+    citations[0]["observation_id"], citations[1]["observation_id"] = "CPI_PREVIOUS", "CPI"
+    with pytest.raises(ff.FactValidationError, match="INVALID_CITATION"):
+        replay_snapshot(snapshot(make_candidate({"type": "fact", "fact_id": "CPI"}), rows, citations))
+
+
+@pytest.mark.parametrize("text", [
+    "Inflacja wyniosła 12%.", "Inflacja wyniosła dwanaście procent.", "Inflacja wyniosła １２％.",
+    "Inflacja wyniosła Ⅻ procent.", "Inflacja [1].", "<script>alert('x')</script>",
+    "Inflacja trwale spada.", "PKB wzrośnie w następnym okresie.",
+    "Dodatnia dynamika PKB wskazuje na wzrost produkcji w ujęciu tego odczytu.",
+    "Ujemna inflacja oznacza spadek poziomu cen w ujęciu tego odczytu.",
+    "W nowszym okresie odczyt tego wskaźnika jest niższy.",
+])
+def test_refuses_unsupported_analysis(text):
+    with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
+        replay_snapshot(snapshot(make_candidate({"type": "analysis", "fact_ids": ["CPI"], "text": text})))
+
+
+def test_approved_comparable_change_has_explicit_fact_basis():
+    text = "W nowszym okresie odczyt tego wskaźnika jest wyższy."
+    block = {"type": "analysis", "fact_ids": ["CPI", "CPI_PREVIOUS"], "text": text}
+    assert "Podstawa:" in replay_snapshot(snapshot(make_candidate(block)))["2"]
+    block["fact_ids"] = ["CPI", "HICP"]
+    with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
+        replay_snapshot(snapshot(make_candidate(block)))
+
+
+@pytest.mark.parametrize("block", [
+    {"type": "fact", "fact_id": "ABSENT"},
+    {"type": "fact", "fact_id": "OBS_LEGACY"},
+    {"type": "fact", "fact_id": "CPI", "value": "3.7"},
+    {"type": "missing_data", "indicator_code": "PL_CPI_YOY"},
+])
+def test_refuses_invalid_blocks(block):
+    with pytest.raises(ff.FactValidationError):
+        replay_snapshot(snapshot(make_candidate(block)))
+
+
+def test_false_missing_data_rejected_in_correct_subsection_and_python_reports_real_gap():
+    candidate = json.loads(make_candidate({"type": "fact", "fact_id": "HICP"}))
+    candidate["sections"]["3"]["prices"] = [{"type": "missing_data", "indicator_code": "PL_CPI_YOY"}]
+    with pytest.raises(ff.FactValidationError, match="FALSE_MISSING_DATA"):
+        replay_snapshot(snapshot(json.dumps(candidate)))
+    assert "Brak danych w bieżącym przebiegu: Inflacja CPI r/r." in replay_snapshot(
+        snapshot(json.dumps(candidate), observations("HICP")),
+    )["3"]
+
+
+@pytest.mark.parametrize("raw", ["{", '{"version": 1, "version": 2}', '{"version": NaN}'])
+def test_rejects_invalid_json(raw):
+    with pytest.raises(ff.FactValidationError, match="INVALID_JSON"):
+        replay_snapshot(snapshot(raw))
+
+
+def test_legacy_claims_and_model_bibliography_are_rejected():
+    candidate = json.loads(make_candidate({"type": "fact", "fact_id": "CPI"}))
+    candidate["claims"] = []
+    with pytest.raises(ff.FactValidationError, match="INVALID_CONTRACT"):
+        replay_snapshot(snapshot(json.dumps(candidate)))
+    del candidate["claims"]
+    candidate["sections"]["6"] = []
+    with pytest.raises(ff.FactValidationError, match="INVALID_SECTIONS"):
+        replay_snapshot(snapshot(json.dumps(candidate)))
+
+
+@pytest.mark.parametrize("old_input", ["CPI", "NBP"])
+def test_archival_or_noncomparable_cpi_cannot_be_used_for_real_rate(old_input):
+    rows = observations("CPI", "NBP")
+    if old_input == "CPI":
+        rows[0].update(period_start="2025-12-01", period_end="2025-12-31")
+    else:
+        rows[1].update(period_start="2026-06-05", period_end="2026-06-05")
+    candidate = make_candidate({"type": "derived_fact", "fact_id": "DERIVED_PL_REAL_INTEREST_RATE"})
+    with pytest.raises(ff.FactValidationError, match="UNKNOWN_FACT_ID"):
+        replay_snapshot(snapshot(candidate, rows))
+
+
+def test_policy_binds_latest_cpi_to_its_own_citation():
+    rows = observations("CPI", "CPI_PREVIOUS")
+    plan = ReportIndicatorPolicy.evaluate(rows, ff.build_fact_citations(rows), "06.12.2026")
+    cpi = next(entry for entry in plan.core_indicators if entry.indicator_code == "PL_CPI_YOY")
+    assert cpi.citation_idx == 1
+
+
+def test_empty_registry_fails_closed():
+    with pytest.raises(ff.FactValidationError, match="NO_VERIFIED_FACTS"):
+        ff.build_fact_registry([], [], run_id=RUN, as_of=AS_OF)
+
+
+def test_reject_snapshot_redacts_and_replays_without_truncating(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "sk-fakekey123456")
+    diagnostic = PipelineDiagnostics(tmp_path / "logs")
+    candidate = make_candidate({"type": "analysis", "fact_ids": ["CPI"], "text": "x" * 800 + " sk-fakekey123456"})
+    path = diagnostic.write_rejected_candidate(RUN, {**snapshot(candidate), "error_code": "UNSUPPORTED_ANALYSIS"})
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert "x" * 800 in saved["candidate"]
+    assert "sk-fakekey123456" not in saved["candidate"]
+    with pytest.raises(ff.FactValidationError, match=saved["error_code"]):
+        replay_snapshot(saved)
+    accepted = snapshot(make_candidate({"type": "fact", "fact_id": "CPI"}))
+    assert replay_snapshot(accepted) == replay_snapshot(json.loads(json.dumps(accepted)))
+
+
+def pipeline_for_test(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "OFFLINE_MODE", False)
+    evaluator = EconomyEvaluator()
+    for method in ("_evaluate_legacy_from_v2", "_parse_candidate_payload", "_validate_structured_report",
+                   "_detect_claim_indicator", "_verify_claim_context_consistency"):
+        def unexpected(*args, **kwargs):
+            pytest.fail("Legacy evaluator called on production LIVE path")
+        monkeypatch.setattr(evaluator, method, unexpected)
+    monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: make_candidate(
+        {"type": "analysis", "fact_ids": ["CPI"], "text": next(
+            sentence for sentence, rule in ff.ANALYSIS_RULES.items() if rule == "inflation_positive"
+        )},
+    ))
+    row = observations("CPI")[0]
+    evidence = RawEvidence(
+        evidence_id=row["evidence_id"], source_id=row["source_id"], source_url=row["source_url"],
+        document_type="API_RESPONSE", content_hash="test-hash", payload_text="official fixture",
+        status_code=200, retrieved_at_utc="2026-11-02T00:00:00+00:00",
+    )
+    observation = MacroObservation(**{
+        field: row[field] for field in ("observation_id", "indicator_code", "value_decimal", "period_start",
+                                        "period_end", "frequency", "unit_code", "status", "country_code",
+                                        "revision_type", "evidence_id")
+    })
+    storage = SQLiteV2Storage(db_path=str(tmp_path / "test.db"))
+    pipeline = MacroPipelineV2(db=storage, offline_mode=False, evaluator=evaluator, diagnostics_dir=tmp_path / "logs")
+    monkeypatch.setattr(pipeline, "fetch_official_data", lambda _: ([evidence], [observation], [], []))
+    monkeypatch.setattr(pipeline, "search_enrichment", lambda *_: [])
+    return pipeline, storage
+
+
+def test_production_live_path_publishes_mocked_fact_first_report(tmp_path, monkeypatch):
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch)
+    path = tmp_path / "report.html"
+    result = pipeline.run(output_html_path=str(path))
+    assert result.success, result.errors
+    published = storage.get_latest_report("PL")
+    assert published["publication_status"] == "PUBLISHED"
+    assert "3,7%" in published["report_markdown"]
+    assert "https://api-dbw.stat.gov.pl/cpi" in published["report_markdown"]
+    assert "3,7%" in path.read_text(encoding="utf-8")
+
+
+def test_production_live_rejection_saves_replay_and_preserves_existing_html(tmp_path, monkeypatch):
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline.evaluator, "_run_fact_first_synthesis", lambda *args: "{")
+    path = tmp_path / "report.html"
+    path.write_bytes(b"previous")
+    result = pipeline.run(output_html_path=str(path))
+    assert not result.success and result.status == "FAILED"
+    assert storage.get_latest_report("PL") is None
+    verified = storage.get_latest_verified_observations("PL", run_id=result.run_id)
+    assert [(row["observation_id"], row["value_decimal"]) for row in verified] == [("CPI", "3.7")]
+    assert path.read_bytes() == b"previous"
+    saved = json.loads((tmp_path / "diagnostics" / f"{result.run_id}.json").read_text(encoding="utf-8"))
+    with pytest.raises(ff.FactValidationError, match=saved["error_code"]):
+        replay_snapshot(saved)
+    from app import server
+    with server.test_client() as client:
+        assert client.get(f"/instance/diagnostics/{result.run_id}.json").status_code == 404
+
+
+@pytest.mark.parametrize("failure_point", ["save_report", "replace_html", "mark_report_published"])
+def test_failed_publication_preserves_previous_html(tmp_path, monkeypatch, failure_point):
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch)
+    path = tmp_path / "report.html"
+    if failure_point == "save_report":
+        def fail_save(*args, **kwargs):
+            raise OSError("test I/O failure")
+        monkeypatch.setattr(storage, failure_point, fail_save)
+    elif failure_point == "replace_html":
+        original_replace = os.replace
+
+        def fail_html_replace(source, target):
+            if target == str(path):
+                raise OSError("test HTML I/O failure")
+            return original_replace(source, target)
+
+        monkeypatch.setattr(os, "replace", fail_html_replace)
+    else:
+        monkeypatch.setattr(storage, failure_point, lambda _: False)
+    path.write_bytes(b"previous\r\nreport")
+    result = pipeline.run(output_html_path=str(path))
+    assert not result.success and result.status == "FAILED"
+    assert storage.get_latest_report("PL") is None
+    assert path.read_bytes() == b"previous\r\nreport"
+    assert not list(tmp_path.glob("report.html.*"))

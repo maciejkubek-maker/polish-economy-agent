@@ -11,6 +11,13 @@ os.environ["TAVILY_API_KEY"] = os.environ.get("TAVILY_API_KEY") or "mock-tavily-
 from modules.database import EconomyDatabase
 from modules.data_fetcher import IndicatorItem
 from modules.sources import CountrySourcesResponse, EconomicSource
+from modules.evaluator import EconomyEvaluator
+
+
+@pytest.fixture
+def legacy_report_contract(monkeypatch):
+    """Run pre-v3 payload regression cases through the explicit legacy API."""
+    monkeypatch.setattr(EconomyEvaluator, "evaluate_from_v2", EconomyEvaluator._evaluate_legacy_from_v2)
 
 
 @pytest.fixture(autouse=True)
