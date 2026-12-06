@@ -44,6 +44,11 @@ ANALYSIS_RULES = {
     "Po odjęciu odczytu CPI od stopy referencyjnej wynik jest ujemny.": "real_rate_negative",
     "W nowszym okresie odczyt tego wskaźnika jest wyższy.": "higher",
     "W nowszym okresie odczyt tego wskaźnika jest niższy.": "lower",
+    "Przy spadku PKB przedsiębiorstwa są narażone na słabszy popyt krajowy.": "gdp_negative",
+    "Jeśli oprocentowanie kredytu o zmiennej stopie wzrośnie, przy niezmienionym saldzie wzrośnie jego koszt odsetkowy.": "credit",
+    "Ceny nadal rosły, ale w nowszym odczycie ich roczna dynamika była niższa.": "cpi_disinflation",
+    "W nowszym okresie wzrósł udział bezrobotnych zarejestrowanych według metodologii GUS.": "registered_unemployment_higher",
+    "Jeśli złoty osłabnie względem tej waluty, import rozliczany w niej podrożeje w złotych przy niezmienionych cenach dostawcy.": "fx",
 }
 
 
@@ -245,14 +250,22 @@ def _validate_analysis(text, facts):
             or code in ("PL_FX_EUR_PLN", "PL_FX_USD_PLN") and rule == "fx"
             or bool(fact.input_ids) and rule == f"real_rate_{sign}"
         )
-    elif len(facts) == 2 and rule in ("higher", "lower"):
+    elif len(facts) == 2 and rule in ("higher", "lower", "cpi_disinflation", "registered_unemployment_higher"):
         older, newer = sorted(facts, key=lambda f: f.period_start)
-        valid = (older.indicator_code == newer.indicator_code and older.country_code == newer.country_code
-                 and older.frequency == newer.frequency and older.unit_code == newer.unit_code
-                 and older.source_id == newer.source_id and not older.input_ids and not newer.input_ids
-                 and older.period_end < newer.period_start
-                 and (newer.value_decimal > older.value_decimal if rule == "higher"
-                      else newer.value_decimal < older.value_decimal))
+        comparable = (older.indicator_code == newer.indicator_code and older.country_code == newer.country_code
+                      and older.frequency == newer.frequency and older.unit_code == newer.unit_code
+                      and older.source_id == newer.source_id and not older.input_ids and not newer.input_ids
+                      and older.period_end < newer.period_start)
+        if comparable:
+            if rule == "cpi_disinflation":
+                valid = newer.indicator_code == "PL_CPI_YOY" and 0 < newer.value_decimal < older.value_decimal
+            elif rule == "registered_unemployment_higher":
+                valid = (newer.indicator_code == "PL_UNEMPLOYMENT_REGISTERED_RATE"
+                         and newer.value_decimal > older.value_decimal)
+            elif rule == "higher":
+                valid = newer.value_decimal > older.value_decimal
+            else:
+                valid = newer.value_decimal < older.value_decimal
     _require(valid, "UNSUPPORTED_ANALYSIS", "Analiza nie wynika ze wskazanych faktów.")
 
 
@@ -286,8 +299,7 @@ def validate_candidate(candidate, registry, derived, requirements):
             _require(isinstance(kind, str) and kind in expected and block.keys() == expected[kind],
                      "INVALID_BLOCK", "Blok ma niepoprawne pola lub typ.")
             if kind == "missing_data":
-                requirement = requirements.get(section)
-                _require(requirement is not None and requirement == (block["indicator_code"], None),
+                _require((block["indicator_code"], None) in requirements.get(section, ()),
                          "FALSE_MISSING_DATA", "Brak danych niezgodny z polityką raportu.")
                 continue
             ids = block.get("fact_ids", [block.get("fact_id")])
@@ -322,15 +334,14 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of):
 
     def render_blocks(key, blocks):
         result = []
-        if key in requirements:
-            code, primary = requirements[key]
+        required_ids = set()
+        for code, primary in requirements.get(key, ()):
             result.append(render_fact(registry[primary], as_of=as_of, registry=registry) if primary else
                           f"Brak danych w bieżącym przebiegu: {CATALOG[code][0]}.")
-        else:
-            primary = None
+            required_ids.add(primary)
         for block in blocks:
             kind = block["type"]
-            if kind == "missing_data" or kind == "fact" and block["fact_id"] == primary:
+            if kind == "missing_data" or kind == "fact" and block["fact_id"] in required_ids:
                 continue
             if kind == "analysis":
                 result.append(block["text"] + " Podstawa: " + " ".join(

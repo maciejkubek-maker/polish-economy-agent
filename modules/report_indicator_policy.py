@@ -97,16 +97,18 @@ class ReportIndicatorPolicy:
         """Select anchors for the report. Missing anchors are rendered by Python."""
         selected = {
             entry.indicator_code: entry.observation["observation_id"]
-            for entry in plan.core_indicators if entry.observation is not None
+            for entries in (plan.core_indicators, plan.context_indicators, plan.auxiliary_indicators)
+            for entry in entries if entry.observation is not None
         }
         return {
-            section: (code, selected.get(code))
-            for section, code in {
-                "1": "PL_GDP_YOY",
-                "5": "PL_GDP_YOY",
-                "credits": "PL_NBP_REFERENCE_RATE",
-                "prices": "PL_CPI_YOY",
-                "employment": "PL_UNEMPLOYMENT_REGISTERED_RATE",
+            section: tuple((code, selected.get(code)) for code in codes)
+            for section, codes in {
+                "1": ("PL_GDP_YOY", "PL_GDP_QOQ", "PL_HICP_YOY", "PL_UNEMPLOYMENT_LFS_RATE"),
+                "4": ("PL_FX_EUR_PLN", "PL_FX_USD_PLN"),
+                "5": ("PL_GDP_YOY",),
+                "credits": ("PL_NBP_REFERENCE_RATE",),
+                "prices": ("PL_CPI_YOY",),
+                "employment": ("PL_UNEMPLOYMENT_REGISTERED_RATE",),
             }.items()
         }
 

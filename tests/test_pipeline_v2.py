@@ -477,7 +477,7 @@ Brak.
     assert report_html_file.read_text(encoding="utf-8") == "old valid report"
 
 def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypatch, tmp_path):
-    """Poprawna analiza może cytować podzbiór źródeł i zachowuje tryb AI."""
+    """Python uzupełnia wymagane kursy także wtedy, gdy GPT wybiera tylko EUR."""
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
     run_id = temp_v2_db.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
 
@@ -547,7 +547,7 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
     assert "analiza online fact-first" in report_markdown
     assert "deterministyczny fallback trybu live" not in report_markdown
     assert metadata["generation_mode"] == "LIVE_AI_VALIDATED"
-    assert "USD/2026-10-30" not in report_markdown
+    assert "USD/2026-10-30" in report_markdown
 
 
 def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(temp_v2_db, monkeypatch, tmp_path):

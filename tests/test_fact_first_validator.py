@@ -1,12 +1,15 @@
 from datetime import date
 from decimal import Decimal
+from html import unescape
 import json
 import os
 
 import pytest
+from langchain_core.runnables import RunnableLambda
 
 import config
 from modules import fact_first as ff
+from modules import evaluator as evaluator_module
 from modules.connectors.base import MacroObservation, RawEvidence
 from modules.diagnostics import PipelineDiagnostics
 from modules.evaluator import EconomyEvaluator
@@ -26,16 +29,21 @@ RAW_FACTS = {
     "HICP": ("PL_HICP_YOY", "3.7", "2026-10-01", "2026-10-31", "MONTHLY", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat/hicp"),
     "NBP": ("PL_NBP_REFERENCE_RATE", "4.00", "2026-10-05", "2026-10-05", "IRREGULAR", "SRC_NBP", "https://static.nbp.pl/rates"),
 }
+EXTRA_ACCEPTANCE_FACTS = {
+    "LFS": ("PL_UNEMPLOYMENT_LFS_RATE", "3.4", "2026-10-01", "2026-10-31", "MONTHLY", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat/lfs"),
+    "EUR": ("PL_FX_EUR_PLN", "4.2942", "2026-10-30", "2026-10-30", "DAILY", "SRC_NBP", "https://api.nbp.pl/api/exchangerates/rates/A/EUR/2026-10-30/"),
+    "USD": ("PL_FX_USD_PLN", "3.9241", "2026-10-30", "2026-10-30", "DAILY", "SRC_NBP", "https://api.nbp.pl/api/exchangerates/rates/A/USD/2026-10-30/"),
+}
 
 
 def observations(*ids):
     rows = []
     for key in ids or RAW_FACTS:
-        code, amount, start, end, frequency, source, url = RAW_FACTS[key]
+        code, amount, start, end, frequency, source, url = (RAW_FACTS | EXTRA_ACCEPTANCE_FACTS)[key]
         rows.append({
             "observation_id": key, "indicator_code": code, "value_decimal": amount,
             "period_start": start, "period_end": end, "frequency": frequency, "source_id": source,
-            "source_url": url, "evidence_id": f"EVI_{key}", "unit_code": "PCT", "status": "VERIFIED",
+            "source_url": url, "evidence_id": f"EVI_{key}", "unit_code": ff.CATALOG[code][1], "status": "VERIFIED",
             "country_code": "PL", "run_id": RUN, "revision_type": "FINAL",
         })
     return rows
@@ -154,6 +162,30 @@ def test_approved_comparable_change_has_explicit_fact_basis():
         replay_snapshot(snapshot(make_candidate(block)))
 
 
+@pytest.mark.parametrize(("text", "ids", "values", "wrong_id"), [
+    ("Przy spadku PKB przedsiębiorstwa są narażone na słabszy popyt krajowy.", ("GDP_YOY",), ("-0.8",), "NBP"),
+    ("Jeśli oprocentowanie kredytu o zmiennej stopie wzrośnie, przy niezmienionym saldzie wzrośnie jego koszt odsetkowy.", ("NBP",), ("4.00",), "CPI"),
+    ("Ceny nadal rosły, ale w nowszym odczycie ich roczna dynamika była niższa.", ("CPI", "CPI_PREVIOUS"), ("3.2", "3.7"), "HICP"),
+    ("W nowszym okresie wzrósł udział bezrobotnych zarejestrowanych według metodologii GUS.", ("UNEMP", "UNEMP_PREVIOUS"), ("5.8", "5.5"), "LFS"),
+    ("Jeśli złoty osłabnie względem tej waluty, import rozliczany w niej podrożeje w złotych przy niezmienionych cenach dostawcy.", ("EUR",), ("4.29",), "GDP"),
+])
+def test_extended_analysis_rules_require_matching_economic_evidence(text, ids, values, wrong_id):
+    rows = []
+    for fact_id, amount in zip(ids, values, strict=True):
+        if fact_id == "UNEMP_PREVIOUS":
+            row = observations("UNEMP")[0]
+            row.update(observation_id=fact_id, period_start="2026-09-01", period_end="2026-09-30")
+        else:
+            row = observations(fact_id)[0]
+        rows.append({**row, "value_decimal": amount})
+    rows += observations(wrong_id)
+    block = {"type": "analysis", "fact_ids": list(ids), "text": text}
+    assert text in replay_snapshot(snapshot(make_candidate(block), rows))["2"]
+    block["fact_ids"][0] = wrong_id
+    with pytest.raises(ff.FactValidationError, match="UNSUPPORTED_ANALYSIS"):
+        replay_snapshot(snapshot(make_candidate(block), rows))
+
+
 @pytest.mark.parametrize("block", [
     {"type": "fact", "fact_id": "ABSENT"},
     {"type": "fact", "fact_id": "OBS_LEGACY"},
@@ -230,7 +262,7 @@ def test_reject_snapshot_redacts_and_replays_without_truncating(tmp_path, monkey
     assert replay_snapshot(accepted) == replay_snapshot(json.loads(json.dumps(accepted)))
 
 
-def pipeline_for_test(tmp_path, monkeypatch):
+def pipeline_for_test(tmp_path, monkeypatch, rows=None):
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
     evaluator = EconomyEvaluator()
     for method in ("_evaluate_legacy_from_v2", "_parse_candidate_payload", "_validate_structured_report",
@@ -238,25 +270,26 @@ def pipeline_for_test(tmp_path, monkeypatch):
         def unexpected(*args, **kwargs):
             pytest.fail("Legacy evaluator called on production LIVE path")
         monkeypatch.setattr(evaluator, method, unexpected)
-    monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: make_candidate(
-        {"type": "analysis", "fact_ids": ["CPI"], "text": next(
-            sentence for sentence, rule in ff.ANALYSIS_RULES.items() if rule == "inflation_positive"
-        )},
-    ))
-    row = observations("CPI")[0]
-    evidence = RawEvidence(
+    if rows is None:
+        rows = observations("CPI")
+        monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args: make_candidate(
+            {"type": "analysis", "fact_ids": ["CPI"], "text": next(
+                sentence for sentence, rule in ff.ANALYSIS_RULES.items() if rule == "inflation_positive"
+            )},
+        ))
+    evidence = [RawEvidence(
         evidence_id=row["evidence_id"], source_id=row["source_id"], source_url=row["source_url"],
-        document_type="API_RESPONSE", content_hash="test-hash", payload_text="official fixture",
+        document_type="API_RESPONSE", content_hash=f"hash-{row['evidence_id']}", payload_text="official fixture",
         status_code=200, retrieved_at_utc="2026-11-02T00:00:00+00:00",
-    )
-    observation = MacroObservation(**{
+    ) for row in rows]
+    saved_observations = [MacroObservation(**{
         field: row[field] for field in ("observation_id", "indicator_code", "value_decimal", "period_start",
                                         "period_end", "frequency", "unit_code", "status", "country_code",
                                         "revision_type", "evidence_id")
-    })
+    }) for row in rows]
     storage = SQLiteV2Storage(db_path=str(tmp_path / "test.db"))
     pipeline = MacroPipelineV2(db=storage, offline_mode=False, evaluator=evaluator, diagnostics_dir=tmp_path / "logs")
-    monkeypatch.setattr(pipeline, "fetch_official_data", lambda _: ([evidence], [observation], [], []))
+    monkeypatch.setattr(pipeline, "fetch_official_data", lambda _: (evidence, saved_observations, [], []))
     monkeypatch.setattr(pipeline, "search_enrichment", lambda *_: [])
     return pipeline, storage
 
@@ -271,6 +304,48 @@ def test_production_live_path_publishes_mocked_fact_first_report(tmp_path, monke
     assert "3,7%" in published["report_markdown"]
     assert "https://api-dbw.stat.gov.pl/cpi" in published["report_markdown"]
     assert "3,7%" in path.read_text(encoding="utf-8")
+
+
+def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_path, monkeypatch):
+    rows = observations("GDP", "GDP_YOY", "UNEMP", "CPI", "HICP", "NBP", "LFS", "EUR", "USD")
+    rows[1]["source_url"] += "?metric=yoy"
+    expected_codes = {row["indicator_code"] for row in rows}
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows)
+    text = "Jeśli złoty osłabnie względem tej waluty, import rozliczany w niej podrożeje w złotych przy niezmienionych cenach dostawcy."
+
+    def fake_chat_openai(**kwargs):
+        assert kwargs["streaming"] is False
+
+        def fake_response(prompt):
+            context = json.loads(prompt.messages[-1].content.split("\n", 2)[-1])
+            assert {fact["indicator_code"] for fact in context["facts"] if not fact["input_ids"]} == expected_codes
+            # GPT mentions only EUR. Python is responsible for all nine readouts and citations.
+            return make_candidate({"type": "analysis", "fact_ids": ["EUR"], "text": text})
+
+        return RunnableLambda(fake_response)
+
+    monkeypatch.setattr(evaluator_module, "ChatOpenAI", fake_chat_openai)
+    path = tmp_path / "report.html"
+    result = pipeline.run(output_html_path=str(path))
+    assert result.success, result.errors
+    assert {row["indicator_code"] for row in storage.get_latest_verified_observations("PL", run_id=result.run_id)} == expected_codes
+    published = storage.get_latest_report("PL")
+    assert published["publication_status"] == "PUBLISHED"
+    report_body, bibliography = published["report_markdown"].split("## 6. Źródła danych i Metodologia")
+    html = unescape(path.read_text(encoding="utf-8"))
+    assert text in html and "Brak danych w bieżącym przebiegu" not in report_body
+    assert len(bibliography.strip().splitlines()) == 9
+    for idx, row in enumerate(sorted(rows, key=lambda row: row["indicator_code"]), 1):
+        name, unit, _ = ff.CATALOG[row["indicator_code"]]
+        decimal = row["value_decimal"].replace(".", ",")
+        symbol = ff.SYMBOLS[unit]
+        amount = f"{decimal}{'' if symbol == '%' else ' '}{symbol}"
+        assert f"{name}: {amount} [{idx}]" in report_body
+        assert f"{name}: {amount}" in html
+        assert f'href="{row["source_url"]}"' in html
+        source_line = next(line for line in bibliography.splitlines() if line.startswith(f"[{idx}] "))
+        for expected in (name, row["period_start"], row["period_end"], row["source_url"]):
+            assert expected in source_line
 
 
 def test_production_live_rejection_saves_replay_and_preserves_existing_html(tmp_path, monkeypatch):
