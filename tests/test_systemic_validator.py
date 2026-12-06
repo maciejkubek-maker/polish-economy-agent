@@ -22,6 +22,7 @@ Pokrywa:
 5. Pełny przebieg E2E w trybie offline ze wszystkimi wskaźnikami makro i weryfikacją we Flasku.
 """
 
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import json
 import os
@@ -109,6 +110,62 @@ def _run_validation(
         run_id=run_id,
     )
     return parsed
+
+
+@pytest.mark.parametrize(
+    ("section", "indices", "reject"),
+    [
+        ("Inflacja CPI wyniosła 4,9% [5].", (5,), False),
+        ("Wskaźnik HICP wyniósł 3,7% [6].", (6,), False),
+        ("W porównaniu z CPI wskaźnik HICP wyniósł 3,7% [6].", (6,), False),
+        ("Eurostat publikuje HICP. W porównaniu z CPI odczyt wyniósł 3,7% [6].", (6,), False),
+        ("HICP w porównaniu z CPI wyniósł 3,7% [6].", (6,), False),
+        ("Inflacja CPI wyniosła 4,9% [5] w porównaniu z HICP.", (5,), False),
+        ("CPI wyniósł 4,9% [5], a HICP 3,7% [6].", (5, 6), False),
+        ("CPI wyniósł 4,9% [5]. HICP wyniósł 3,7% [6].", (5, 6), False),
+        ("Inflacja HICP wyniosła 4,9% [5].", (5,), True),
+        ("Inflacja CPI wyniosła 3,7% [6].", (6,), True),
+        ("CPI wyniósł 4,9% [6], a HICP 3,7% [5].", (5, 6), True),
+        ("W porównaniu z HICP wskaźnik CPI wyniósł 3,7% [6].", (6,), True),
+        ("3,7% [6] to inflacja CPI, w odróżnieniu od HICP.", (6,), True),
+        ("Inflacja CPI (HICP) wyniosła 3,7% [6].", (6,), True),
+    ],
+)
+def test_cpi_hicp_attribution(section, indices, reject):
+    observations = []
+    citations = []
+    claims = []
+    for idx, code, value, institution, source, url in [
+        (5, "PL_CPI_YOY", "4.9", "GUS", "SRC_GUS", "https://stat.gov.pl"),
+        (6, "PL_HICP_YOY", "3.7", "Eurostat", "SRC_EUROSTAT", "https://ec.europa.eu/eurostat"),
+    ]:
+        claim = {
+            "indicator_code": code,
+            "observation_id": f"OBS_{code}",
+            "value_decimal": value,
+            "unit_code": "PCT",
+            "period_start": "2026-09-01",
+            "period_end": "2026-09-30",
+        }
+        observations.append({**claim, "institution": institution, "source_id": source, "country_code": "PL"})
+        citations.append({**claim, "idx": idx, "institution": institution, "source_id": source,
+                          "url": url, "is_official": True})
+        if idx in indices:
+            claims.append({**claim, "citation_idx": idx})
+
+    candidate = {
+        "claims": claims,
+        "sections": {
+            "1": section,
+            "2": "Ryzyka.",
+            "3": "- **Kredyty i Raty:** Kredyty.\n- **Ceny i Zakupy:** Ceny.\n- **Praca i Zarobki:** Praca.",
+            "4": "Przedsiębiorcy.",
+            "5": "Podsumowanie.",
+        },
+    }
+    expected = pytest.raises(ValueError, match="Niepoprawne powiązanie przypisów ze źródłami") if reject else nullcontext()
+    with expected:
+        _run_validation(EconomyEvaluator(), json.dumps(candidate), citations, observations)
 
 
 # ==============================================================================

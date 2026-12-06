@@ -200,6 +200,12 @@ INDICATOR_TOPIC_KEYWORDS = {
 }
 
 _SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+|(?<=[;])\s+|(?<=\n)\s*")
+_INFLATION_COMPARISON_RE = re.compile(
+    r"\b(?:w\s+porównaniu\s+(?:z|do)|w\s+odróżnieniu\s+od|"
+    r"w\s+przeciwieństwie\s+do|w\s+stosunku\s+do|wobec|na\s+tle)\s+"
+    r"(?:(?:wskaźnik\w*|inflacj\w*)\s+)?(?:CPI|HICP)\b",
+    flags=re.IGNORECASE,
+)
 _CLAUSE_BOUNDARY_RE = re.compile(
     r"(?:,\s*(?:natomiast|podczas gdy|z kolei|zaś|jednak|niemniej|chociaż|mimo że|mimo iż|ale|lecz|a|oraz|gdy|ponieważ|bo)\s+)"
     r"|(?:\s+-\s+\*\*[^*]+\*\*:\s*)"
@@ -999,8 +1005,8 @@ class EconomyEvaluator:
       detected.append("PL_UNEMPLOYMENT_COUNT")
 
     # 3. Jednoznaczne odniesienia do inflacji (CPI vs HICP, PL vs EU)
-    has_hicp = "hicp" in lower or "zharmonizowan" in lower
-    has_cpi = "cpi" in lower or "cen towarów i usług konsumpcyjnych" in lower
+    has_hicp = bool(re.search(r"\bhicp\b", lower)) or "zharmonizowan" in lower
+    has_cpi = bool(re.search(r"\bcpi\b", lower)) or "cen towarów i usług konsumpcyjnych" in lower
     if has_hicp and not has_cpi:
       detected.append("EU_HICP_YOY" if (has_eu_geo and not has_pl_geo) else "PL_HICP_YOY")
     if has_cpi and not has_hicp:
@@ -1066,9 +1072,13 @@ class EconomyEvaluator:
     5. Ogólne sformułowania (np. 'stopa bezrobocia', 'inflacja', 'PKB') są W PEŁNI DOPUSZCZALNE.
     """
     lower = context_segment.lower()
+    inflation_context = lower
+    if claim_ind in ("PL_CPI_YOY", "PL_HICP_YOY", "EU_HICP_YOY"):
+      # Przypis identyfikuje odczyt. Zwrot porównawczy nie jest etykietą jego wartości.
+      inflation_context = _INFLATION_COMPARISON_RE.sub(" ", lower)
 
     # 1. Wykryty jednoznaczny wskaźnik
-    detected_ind = self._detect_claim_indicator(context_segment)
+    detected_ind = self._detect_claim_indicator(inflation_context)
     if detected_ind and not self._are_indicators_compatible(detected_ind, claim_ind):
       _reject_fn(
           "INDICATOR_MISMATCH",
@@ -1148,7 +1158,7 @@ class EconomyEvaluator:
 
     # B. Inflacja: CPI vs HICP
     if claim_ind == "PL_CPI_YOY":
-      if any(k in lower for k in ("hicp", "zharmonizowan")):
+      if re.search(r"\b(?:hicp|(?:pl|eu)_hicp_yoy)\b", inflation_context) or "zharmonizowan" in inflation_context:
         _reject_fn(
             "INDICATOR_MISMATCH",
             f"Niepoprawne powiązanie przypisów ze źródłami: Twierdzenie '{cl_text}' o zharmonizowanej inflacji HICP przypisane do źródła CPI [{matching_fn}] ({claim_ind})",
@@ -1158,7 +1168,7 @@ class EconomyEvaluator:
             fn_desc=f"[{matching_fn}] ({citation_obj.get('institution', '')})",
         )
     elif claim_ind in ("PL_HICP_YOY", "EU_HICP_YOY"):
-      if "cpi" in lower or "cen towarów i usług konsumpcyjnych" in lower:
+      if re.search(r"\b(?:cpi|pl_cpi_yoy)\b", inflation_context) or "cen towarów i usług konsumpcyjnych" in inflation_context:
         _reject_fn(
             "INDICATOR_MISMATCH",
             f"Niepoprawne powiązanie przypisów ze źródłami: Twierdzenie '{cl_text}' o inflacji CPI przypisane do źródła HICP [{matching_fn}] ({claim_ind})",
