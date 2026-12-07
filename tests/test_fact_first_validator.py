@@ -131,6 +131,67 @@ def test_v6_omits_invalid_claim_but_preserves_report(changes, condition):
     assert "Uporczywa inflacja" not in rendered["1"]
 
 
+def test_v6_calendar_periods_preserve_run_12bc7794a868_verification_conditions():
+    baseline = [
+        "PKB kw/kw za IV kwartał 2026 pozostaje dodatni; wynik niedodatni podważy wariant.",
+        "HICP r/r za listopad i grudzień 2026 nie przekracza odczytu z października 2026; ponowny trwały wzrost podważy wariant.",
+        "Miesięczna stopa bezrobocia BAEL za listopad i grudzień 2026 pozostaje bliska odczytowi z października 2026; wyraźny wzrost w obu miesiącach podważy wariant.",
+    ]
+    alternative = [
+        "PKB kw/kw za IV kwartał 2026 jest niedodatni lub niższy od odczytu za III kwartał 2026; ponowne przyspieszenie podważy wariant.",
+        "Miesięczna stopa bezrobocia BAEL za listopad i grudzień 2026 rośnie ponad odczyt z października 2026; stabilizacja podważy wariant.",
+        "HICP r/r za listopad i grudzień 2026 nie spada poniżej odczytu z października 2026; dalszy spadek podważy wariant.",
+    ]
+    scenario = {
+        "assumptions": ["Popyt krajowy pozostaje stabilny."],
+        "time_horizon": "Kolejne miesiące i następny kwartał po ostatnich odczytach",
+    }
+    data = snapshot(reasoning_candidate(
+        economic_claim(text="Odczyt z października 2026 może wskazywać na presję cenową."),
+        economic_claim("SCENARIO", claim_id="c13", scenario_role="BASELINE", verification_conditions=baseline, **scenario),
+        economic_claim("SCENARIO", claim_id="c14", scenario_role="ALTERNATIVE", verification_conditions=alternative, **scenario),
+    ), observations("CPI"))
+    warnings, metadata = [], {}
+    rendered = replay_snapshot({**data, "version": ff.REASONING_VERSION}, warnings=warnings, analysis_metadata=metadata)
+    assert warnings == [] and metadata["analysis_status"] == "COMPLETE"
+    assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "c13", "c14"]
+    assert "Odczyt z października 2026" in rendered["1"]
+    assert all(condition in rendered["1"] for condition in baseline + alternative)
+
+
+@pytest.mark.parametrize(("field", "payload", "reason"), [
+    ("verification_conditions", "W grudniu 2026 CPI wyniesie 3,1%", "percentage_expression"),
+    ("verification_conditions", "Szansa na spadek PKB to osiemdziesiąt procent", "percentage_expression"),
+    ("verification_conditions", "PKB za IV kwartał 2026 wyniesie 42", "number_outside_calendar_period"),
+    ("verification_conditions", "Porównaj z odczytem z 2026", "number_outside_calendar_period"),
+    ("verification_conditions", "PKB za IV kwartał 2026 [99]", "markup_url_or_citation"),
+    ("verification_conditions", "W listopadzie 2026 <img src=x onerror=alert()>", "markup_url_or_citation"),
+    ("time_horizon", "PKB wyniesie 42 w grudniu 2026", "number_outside_calendar_period"),
+])
+def test_v6_calendar_fails_closed_and_diagnoses_exact_field(field, payload, reason):
+    scenario = {
+        "assumptions": ["Popyt krajowy pozostaje stabilny."],
+        "verification_conditions": ["Porównaj z odczytem z października 2026."],
+        "time_horizon": "3 miesiące",
+    }
+    bad = {**scenario, field: [payload] if field == "verification_conditions" else payload}
+    data = snapshot(reasoning_candidate(
+        economic_claim(),
+        economic_claim("SCENARIO", claim_id="c13", scenario_role="BASELINE", **scenario),
+        economic_claim("SCENARIO", claim_id="c14", scenario_role="ALTERNATIVE", **bad),
+    ), observations("CPI"))
+    warnings = []
+    rendered = replay_snapshot({**data, "version": ff.REASONING_VERSION}, warnings=warnings)
+    assert len(warnings) == 1
+    warning = warnings[0]
+    assert (warning["claim_id"], warning["field"], warning["reason"]) == ("c14", field, reason)
+    if field == "verification_conditions":
+        assert warning["item_index"] == 0
+    assert payload not in rendered["1"]
+    assert "3 miesiące" in rendered["1"]
+    assert "W raporcie brakuje scenariusza alternatywnego." in rendered["5"]
+
+
 def test_v6_rejects_noncomparable_series_and_requires_all_derived_sources():
     rows = observations("CPI", "HICP", "NBP")
     rows[-1]["is_current_table"] = True

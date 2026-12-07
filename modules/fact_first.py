@@ -560,11 +560,13 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
             kind = block.get("type") if isinstance(block, dict) else None
             if reasoning and kind == "claim":
                 claim = block.get("claim")
-                condition = ("block_shape" if block.keys() != {"type", "claim"}
-                             else economic_claims.claim_error(claim, registry, derived, seen_claims))
-                if condition:
-                    warnings.append({"code": "OPTIONAL_CLAIM_OMITTED", "condition": condition,
-                                     "section": location, "block_index": block_index})
+                error = (economic_claims.rejection("block_shape", "claim", "unexpected_claim_block_fields")
+                         if block.keys() != {"type", "claim"}
+                         else economic_claims.claim_error(claim, registry, derived, seen_claims))
+                if error:
+                    warnings.append({"code": "OPTIONAL_CLAIM_OMITTED", "section": location,
+                                     "block_index": block_index, "claim_id": economic_claims.claim_identifier(claim),
+                                     **error})
                 else:
                     seen_claims.add(claim["claim_id"])
                     validated.append(block)
@@ -796,12 +798,18 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
     if version == REASONING_VERSION:
         has_interpretation = any(claim["claim_type"] in ("INFERENCE", "INTERPRETATION") for claim in accepted_claims)
         roles = {claim["scenario_role"] for claim in accepted_claims if claim["claim_type"] == "SCENARIO"}
-        complete = has_interpretation and roles == set(economic_claims.SCENARIO_ROLES)
+        missing = []
+        if not has_interpretation:
+            missing.append("interpretacji lub wniosku")
+        if "BASELINE" not in roles:
+            missing.append("scenariusza bazowego")
+        if "ALTERNATIVE" not in roles:
+            missing.append("scenariusza alternatywnego")
         if analysis_metadata is not None:
-            analysis_metadata.update(analysis_status="COMPLETE" if complete else "INCOMPLETE",
+            analysis_metadata.update(analysis_status="INCOMPLETE" if missing else "COMPLETE",
                                      economic_claims=accepted_claims)
-        if not complete:
-            rendered["5"] += "\n\nAnaliza niekompletna. Wymaga interpretacji oraz scenariusza bazowego i alternatywnego."
+        if missing:
+            rendered["5"] += "\n\nAnaliza niekompletna. W raporcie brakuje " + ", ".join(missing) + "."
     if version == LIVE_VERSION and not rendered["2"]:
         rendered["2"] = "W tej sekcji nie przedstawiono zatwierdzonych wniosków o ryzyku."
     elif professional and not rendered["2"]:
