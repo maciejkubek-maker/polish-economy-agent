@@ -664,6 +664,8 @@ class MacroPipelineV2:
             "generation_mode": generation_diagnostics.get("generation_mode"),
             "gpt_attempted": generation_diagnostics.get("gpt_attempted", False),
             "fallback_reason": generation_diagnostics.get("fallback_reason"),
+            "analysis_status": generation_diagnostics.get("analysis_status"),
+            "analysis_warnings": generation_diagnostics.get("analysis_warnings", []),
             "search_context": (
                 "OFFLINE_DEMO_FIXTURES"
                 if self.offline_mode
@@ -933,6 +935,8 @@ class MacroPipelineV2:
                 "generation_mode": generation_diagnostics.get("generation_mode"),
                 "gpt_attempted": generation_diagnostics.get("gpt_attempted", False),
                 "fallback_reason": generation_diagnostics.get("fallback_reason"),
+                "analysis_status": generation_diagnostics.get("analysis_status"),
+                "analysis_warnings": generation_diagnostics.get("analysis_warnings", []),
                 "report_id": report_id,
             })
             generation_level = (
@@ -946,7 +950,7 @@ class MacroPipelineV2:
             self.diagnostics.event(generation_level, generation_message, run_id=run_id)
             print(f"[PipelineV2] Raport pomyślnie zarchiwizowany pod ID: {report_id}")
 
-            status = "PARTIAL" if errors else "COMPLETED"
+            status = "PARTIAL" if errors or summary["analysis_status"] == "INCOMPLETE" else "COMPLETED"
             self.db.finish_ingestion_run(
                 run_id=run_id,
                 status=status,

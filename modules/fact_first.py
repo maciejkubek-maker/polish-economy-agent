@@ -105,6 +105,7 @@ class ApprovedAnalysis:
     fact_ids: tuple[str, ...]
     text: str
     citations: tuple[int, ...]
+    allowed_sections: tuple[str, ...]
 
 
 def _require(condition, code, message):
@@ -415,6 +416,32 @@ def build_analysis_registry(registry, derived, *, as_of):
     """Approve economic claims before GPT has access to report options."""
     facts = tuple(sorted((registry | derived).values(), key=lambda fact: (fact.period_start, fact.fact_id)))
     approved = {}
+    latest = {
+        (fact.country_code, fact.indicator_code, fact.frequency): fact.fact_id
+        for fact in sorted(facts, key=lambda fact: (fact.period_end, fact.period_start, fact.fact_id))
+    }
+    sections_by_rule = {
+        "gdp_positive": ("1", "5"),
+        "gdp_negative": ("1", "2", "5"),
+        "inflation_positive": ("1", "3.prices", "4", "5"),
+        "inflation_negative": ("1", "3.prices", "5"),
+        "purchasing_power": ("3.prices", "4"),
+        "demand_risk": ("2", "4"),
+        "variable_rate_cost": ("3.credits", "4"),
+        "import_cost_risk": ("2", "4"),
+        "credit": ("3.credits", "4"),
+        "employment": ("3.employment",),
+        "fx": ("2", "3.prices", "4"),
+        "real_rate_positive": ("3.credits",),
+        "real_rate_negative": ("2", "3.credits"),
+        "growth_slowing": ("1", "2", "5"),
+        "growth_accelerating": ("1", "5"),
+        "growth_turning_negative": ("1", "2", "5"),
+        "disinflation": ("1", "3.prices", "5"),
+        "inflation_accelerating": ("1", "2", "3.prices", "5"),
+        "deflation": ("1", "3.prices", "5"),
+        "labour_weakening": ("1", "2", "3.employment", "5"),
+    }
 
     def approve(rule, inputs):
         ids = tuple(fact.fact_id for fact in inputs)
@@ -427,13 +454,21 @@ def build_analysis_registry(registry, derived, *, as_of):
         digest = sha256(json.dumps([inputs[0].run_id, rule, ids]).encode("utf-8")).hexdigest()
         key = f"A_{digest[:20]}"
         citations = tuple(dict.fromkeys(idx for fact in inputs for idx in fact.citations))
-        approved[key] = ApprovedAnalysis(key, rule, ids, text, citations)
+        basis = [registry[item] for fact in inputs for item in fact.input_ids] or inputs
+        periods = " oraz ".join(
+            f"{fact.label}, {published_period(fact)} {_references((fact,))}" for fact in basis
+        )
+        approved[key] = ApprovedAnalysis(
+            key, rule, ids, f"{text} Podstawa: {periods}.", citations, sections_by_rule[rule],
+        )
 
     for fact in facts:
-        for rule in ANALYSIS_OPTIONS.keys() - {"higher", "lower", "cpi_disinflation", "registered_unemployment_higher"}:
-            approve(rule, (fact,))
+        if latest[fact.country_code, fact.indicator_code, fact.frequency] == fact.fact_id:
+            for rule in sections_by_rule.keys() - PAIR_RULES.keys():
+                approve(rule, (fact,))
     for older, newer in combinations(facts, 2):
-        if _comparable(older, newer):
+        if (latest[newer.country_code, newer.indicator_code, newer.frequency] == newer.fact_id
+                and _comparable(older, newer)):
             for rule, (indicator, _, _) in PAIR_RULES.items():
                 if newer.indicator_code == indicator:
                     approve(rule, (older, newer))
@@ -470,6 +505,8 @@ def _select_analysis(block, approved, warnings, section, block_index):
     for index, key in enumerate(ids):
         if not isinstance(key, str) or key not in approved:
             warn("known_analysis_id", claim_index=index, analysis_id=key if isinstance(key, str) else None)
+        elif section not in approved[key].allowed_sections:
+            warn("allowed_section", claim_index=index, analysis_id=key)
         else:
             valid.append(key)
     return valid
@@ -491,6 +528,9 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
              "INVALID_CONTRACT", "Odpowiedź nie odpowiada bieżącej wersji kontraktu.")
     preapproved = version == LIVE_VERSION
     _require(not preapproved or approved is not None, "MISSING_ANALYSIS_REGISTRY", "Brak rejestru analizy dla przebiegu.")
+    if preapproved:
+        _require(all(item is None or item in registry for entries in requirements.values() for _, item in entries),
+                 "INVALID_FACT_REGISTRY", "Wymagany odczyt nie istnieje w rejestrze.")
     warnings = [] if warnings is None else warnings
     sections = data["sections"]
     _require(isinstance(sections, dict) and sections.keys() == {"1", "2", "3", "4", "5"}
@@ -509,18 +549,20 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
         location = f"3.{section}" if section in SECTION_NAMES else section
         _require(isinstance(blocks, list) and (preapproved or bool(blocks) or section in requirements),
                  "INVALID_BLOCK", "Sekcja wymaga listy bloków.")
+        validated = []
         for block_index, block in enumerate(blocks):
             kind = block.get("type") if isinstance(block, dict) else None
             if kind == "analysis" and preapproved:
-                blocks[block_index] = {"type": "analysis", "analysis_ids": _select_analysis(
+                validated.append({"type": "analysis", "analysis_ids": _select_analysis(
                     block, approved, warnings, location, block_index,
-                )}
+                )})
                 continue
             _require(isinstance(kind, str) and kind in expected and block.keys() == expected[kind],
                      "INVALID_BLOCK", "Blok ma niepoprawne pola lub typ.")
             if kind == "missing_data":
                 _require((block["indicator_code"], None) in requirements.get(section, ()),
                          "FALSE_MISSING_DATA", "Brak danych niezgodny z polityką raportu.")
+                validated.append(block)
                 continue
             if kind == "analysis" and version == PROFESSIONAL_VERSION:
                 claims = block["claims"]
@@ -532,13 +574,21 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
                     except FactValidationError as error:
                         error.details = _claim_details(error, claim, all_facts, location, block_index, claim_index)
                         raise
+                validated.append(block)
                 continue
             ids = block.get("fact_ids", [block.get("fact_id")])
             _require(isinstance(ids, list) and ids and all(isinstance(item, str) for item in ids)
                      and len(ids) == len(set(ids)) and (kind != "comparison" or len(ids) >= 2),
                      "INVALID_FACT_IDS", "Wymagana jest lista różnych identyfikatorów.")
             allowed = {"derived_fact": derived, "analysis": all_facts}.get(kind, registry)
-            _require(all(item in allowed for item in ids), "UNKNOWN_FACT_ID", "Brak wskazanego faktu.")
+            unknown = [item for item in ids if item not in allowed]
+            if preapproved and unknown:
+                warnings.append({
+                    "code": "OPTIONAL_FACT_OMITTED", "condition": "known_fact_id", "section": location,
+                    "block_index": block_index, "block_type": kind, "fact_ids": unknown,
+                })
+                continue
+            _require(not unknown, "UNKNOWN_FACT_ID", "Brak wskazanego faktu.")
             if kind == "analysis":
                 try:
                     _validate_analysis(block["text"], [all_facts[item] for item in ids])
@@ -546,6 +596,8 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
                     rule = ANALYSIS_RULES.get(block["text"]) if isinstance(block["text"], str) else None
                     error.details = _claim_details(error, {"rule": rule, "fact_ids": ids}, all_facts, location, block_index, 0)
                     raise
+            validated.append(block)
+        blocks[:] = validated
     return sections
 
 
@@ -612,7 +664,7 @@ def report_overview(registry, requirements, *, as_of, verified_at):
 
 
 def validate_and_render(candidate, registry, derived, requirements, *, as_of, expected_version=None,
-                        approved=None, warnings=None):
+                        approved=None, warnings=None, analysis_metadata=None):
     sections = validate_candidate(candidate, registry, derived, requirements, as_of=as_of,
                                   approved=approved, warnings=warnings, expected_version=expected_version)
     version = json.loads(candidate)["version"]
@@ -688,6 +740,14 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             "- " + render_fact(fact, as_of=as_of, registry=registry, professional=True)
             for fact in history.values()
         )
-    if professional and not rendered["2"]:
+    if version == LIVE_VERSION:
+        status = "COMPLETE" if rendered_claims else "INCOMPLETE" if approved else "NO_SUPPORTED_ANALYSIS"
+        if analysis_metadata is not None:
+            analysis_metadata["analysis_status"] = status
+        if status == "INCOMPLETE":
+            rendered["5"] += "\n\nAnaliza niekompletna. Model nie wybrał żadnego z dopuszczonych wniosków."
+    if version == LIVE_VERSION and not rendered["2"]:
+        rendered["2"] = "W tej sekcji nie przedstawiono zatwierdzonych wniosków o ryzyku."
+    elif professional and not rendered["2"]:
         rendered["2"] = "Dostępne odczyty nie uzasadniają odrębnego wniosku o ryzyku w tej analizie."
     return rendered

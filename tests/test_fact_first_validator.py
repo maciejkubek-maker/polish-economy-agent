@@ -68,11 +68,15 @@ def professional_candidate(*claims):
     })
 
 
-def live_candidate(*blocks):
+def live_candidate(*blocks, scope="2"):
+    sections = {"1": [], "2": [], "3": {"credits": [], "prices": [], "employment": []}, "4": [], "5": []}
+    if scope.startswith("3."):
+        sections["3"][scope[2:]] = list(blocks)
+    else:
+        sections[scope] = list(blocks)
     return json.dumps({
         "version": ff.LIVE_VERSION,
-        "sections": {"1": [], "2": list(blocks), "3": {"credits": [], "prices": [], "employment": []},
-                     "4": [], "5": []},
+        "sections": sections,
     })
 
 
@@ -292,7 +296,8 @@ def pipeline_for_test(tmp_path, monkeypatch, rows=None):
     if rows is None:
         rows = observations("CPI")
         monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda country, context: live_candidate(
-            {"type": "analysis", "analysis_ids": [context["approved_analyses"][0]["analysis_id"]]},
+            {"type": "analysis", "analysis_ids": [context["approved_analyses"]["3.prices"][0]["analysis_id"]]},
+            scope="3.prices",
         ))
     evidence = [RawEvidence(
         evidence_id=row["evidence_id"], source_id=row["source_id"], source_url=row["source_url"],
@@ -337,18 +342,21 @@ def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_pat
 
     def fake_chat_openai(**kwargs):
         assert kwargs["streaming"] is False
+        assert kwargs["model_kwargs"]["response_format"]["type"] == "json_schema"
 
         def fake_response(prompt):
             context = json.loads(prompt.messages[-1].content.split("\n", 2)[-1])
             assert {fact["indicator_code"] for fact in context["facts"] if not fact["input_ids"]} == expected_codes
             assert "analysis_catalog" not in context
-            assert all(item.keys() == {"analysis_id", "text"} for item in context["approved_analyses"])
-            selected = next(item["analysis_id"] for item in context["approved_analyses"] if text in item["text"])
+            options = context["approved_analyses"]["2"]
+            assert all(item.keys() == {"analysis_id", "text"} for item in options)
+            selected = next(item["analysis_id"] for item in options if text in item["text"])
             return live_candidate({"type": "analysis", "analysis_ids": [selected]})
 
         return RunnableLambda(fake_response)
 
     monkeypatch.setattr(evaluator_module, "ChatOpenAI", fake_chat_openai)
+    monkeypatch.setattr(config, "OPENAI_MODEL", "gpt-6-sol")
     path = tmp_path / "report.html"
     result = pipeline.run(output_html_path=str(path))
     assert result.success, result.errors
@@ -453,11 +461,13 @@ def test_approved_registry_validates_randomized_inputs_and_model_selections():
             expected = ff._compose_claim(
                 {"rule": entry.rule, "fact_ids": list(entry.fact_ids)}, registry, derived, AS_OF,
             )
-            assert expected == entry.text
+            assert entry.text.startswith(expected + " Podstawa: ")
+            assert entry.allowed_sections
             if not comparable:
                 assert not {"CPI", "CPI_PREVIOUS"} <= set(entry.fact_ids)
             assert entry.rule not in {"higher", "lower"}
-        selected = rng.sample(list(approved), min(3, len(approved)))
+        options = [key for key, entry in approved.items() if "2" in entry.allowed_sections]
+        selected = rng.sample(options, min(3, len(options)))
         unknown = "<script>unknown()</script>"
         selected.insert(rng.randrange(len(selected) + 1), unknown)
         warnings = []
@@ -479,7 +489,7 @@ def test_unjustified_analysis_does_not_prevent_live_report(tmp_path, monkeypatch
     pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows)
 
     def select(country, context):
-        assert context["approved_analyses"] == []
+        assert not any(context["approved_analyses"].values())
         return live_candidate(
             {"type": "analysis", "analysis_ids": []},
             {"type": "analysis", "analysis_ids": ['<img src=x onerror="alert(1)">']},
@@ -501,23 +511,106 @@ def test_unjustified_analysis_does_not_prevent_live_report(tmp_path, monkeypatch
     assert [item["condition"] for item in warnings] == ["known_analysis_id", "analysis_ids_shape"]
 
 
-def test_invalid_fact_still_blocks_even_when_optional_analysis_can_be_omitted():
+def test_missing_required_fact_still_blocks_even_when_optional_fact_can_be_omitted():
     rows = observations("CPI")
     registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
     candidate = live_candidate({"type": "analysis", "analysis_ids": ["unknown"]},
                                {"type": "fact", "fact_id": "invented"})
-    with pytest.raises(ff.FactValidationError, match="UNKNOWN_FACT_ID"):
-        ff.validate_and_render(candidate, registry, {}, {}, as_of=AS_OF, approved={})
+    with pytest.raises(ff.FactValidationError, match="INVALID_FACT_REGISTRY"):
+        ff.validate_and_render(candidate, registry, {}, {"prices": [("PL_CPI_YOY", "missing")]},
+                               as_of=AS_OF, approved={})
 
 
-def test_supported_model_structured_schema_enumerates_only_approved_ids():
+@pytest.mark.parametrize("block", [
+    {"type": "fact", "fact_id": "invented"},
+    {"type": "derived_fact", "fact_id": "CPI"},
+    {"type": "comparison", "fact_ids": ["CPI", "invented"]},
+])
+def test_unknown_optional_fact_omits_entire_block_and_preserves_required_data(block):
+    rows = observations("CPI")
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    warnings = []
+    sections = ff.validate_and_render(
+        live_candidate(block), registry, {}, {"prices": [("PL_CPI_YOY", "CPI")]},
+        as_of=AS_OF, approved={}, warnings=warnings,
+    )
+    assert warnings[0]["code"] == "OPTIONAL_FACT_OMITTED"
+    assert warnings[0]["block_type"] == block["type"]
+    assert "3,7%" in sections["3"] and "3,7%" not in sections["2"]
+
+
+@pytest.mark.parametrize(("block", "code"), [
+    ({"type": "fact", "fact_id": 1}, "INVALID_FACT_IDS"),
+    ({"type": "derived_fact"}, "INVALID_BLOCK"),
+    ({"type": "comparison", "fact_ids": ["CPI", "CPI"]}, "INVALID_FACT_IDS"),
+    ({"type": "missing_data", "indicator_code": "PL_CPI_YOY"}, "FALSE_MISSING_DATA"),
+    ({"type": "unexpected"}, "INVALID_BLOCK"),
+])
+def test_malformed_live_blocks_and_false_gaps_fail_validation(block, code):
+    rows = observations("CPI")
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    with pytest.raises(ff.FactValidationError, match=code):
+        ff.validate_and_render(live_candidate(block), registry, {}, {}, as_of=AS_OF, approved={})
+
+
+def test_approved_registry_uses_latest_cpi_and_labels_both_periods_in_comparison():
+    rows = observations("CPI", "CPI_PREVIOUS", "NBP")
+    rows[-1]["is_current_table"] = True
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    assert ff._recent(registry["CPI_PREVIOUS"], AS_OF, registry)
+    derived = ff.build_derived_facts(registry, as_of=AS_OF)
+    approved = ff.build_analysis_registry(registry, derived, as_of=AS_OF)
+    assert not any(entry.fact_ids == ("CPI_PREVIOUS",) for entry in approved.values())
+    trend = next(entry for entry in approved.values() if entry.rule == "inflation_accelerating")
+    assert trend.fact_ids == ("CPI_PREVIOUS", "CPI")
+    assert all(text in trend.text for text in ("wrzesień 2026", "październik 2026", registry["CPI"].label))
+    real = next(entry for entry in approved.values() if entry.rule == "real_rate_positive")
+    assert real.allowed_sections == ("3.credits",)
+    assert derived[real.fact_ids[0]].value_decimal == Decimal("0.30")
+    assert len(real.citations) == 2 and "październik 2026" in real.text and "05.10.2026" in real.text
+
+
+@pytest.mark.parametrize("wrong_section", [False, True])
+def test_live_incomplete_analysis_is_published_as_partial(tmp_path, monkeypatch, wrong_section):
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "search_enrichment", lambda *_: [{"title": "Kontekst testowy"}])
+
+    def select(country, context):
+        option = context["approved_analyses"]["3.prices"][0]
+        assert option not in context["approved_analyses"]["3.credits"]
+        if wrong_section:
+            return live_candidate({"type": "analysis", "analysis_ids": [option["analysis_id"]]}, scope="3.credits")
+        return live_candidate()
+
+    monkeypatch.setattr(pipeline.evaluator, "_run_fact_first_synthesis", select)
+    result = pipeline.run(output_html_path=str(tmp_path / "report.html"))
+    assert result.success and result.status == "PARTIAL"
+    assert "Analiza niekompletna" in result.report_html and "3,7%" in result.report_html
+    assert "Dodatnia inflacja oznacza" not in result.report_html
+    report_meta = json.loads(storage.get_latest_report("PL")["model_metadata_json"])
+    summary = json.loads(pipeline.diagnostics.summary_path.read_text(encoding="utf-8"))
+    for metadata in (report_meta, summary):
+        assert metadata["analysis_status"] == "INCOMPLETE"
+        assert metadata["generation_mode"] == "LIVE_AI_ANALYSIS_INCOMPLETE"
+        assert [warning["condition"] for warning in metadata["analysis_warnings"]] == (
+            ["allowed_section"] if wrong_section else []
+        )
+
+
+@pytest.mark.parametrize("model", ["gpt-4.1", "gpt-6-sol"])
+def test_supported_model_structured_schema_enumerates_only_approved_ids(model):
     context = {"facts": [{"fact_id": "CPI", "input_ids": []}],
-               "approved_analyses": [{"analysis_id": "A_CPI", "text": "verified"}], "requirements": {}}
-    schema = EconomyEvaluator._fact_first_response_format("gpt-4.1", context)["json_schema"]
-    variants = schema["schema"]["properties"]["sections"]["properties"]["2"]["items"]["anyOf"]
+               "approved_analyses": {"3.prices": [{"analysis_id": "A_CPI", "text": "verified"}]}, "requirements": {}}
+    schema = EconomyEvaluator._fact_first_response_format(model, context)["json_schema"]
+    sections = schema["schema"]["properties"]["sections"]["properties"]
+    variants = sections["3"]["properties"]["prices"]["items"]["anyOf"]
     analysis = next(item for item in variants if item["properties"]["type"]["enum"] == ["analysis"])
     assert schema["strict"] and analysis["additionalProperties"] is False
     assert analysis["properties"]["analysis_ids"]["items"]["enum"] == ["A_CPI"]
+    assert all(item["properties"]["type"]["enum"] != ["analysis"] for item in sections["2"]["items"]["anyOf"])
+    context["facts"] = []
+    empty = EconomyEvaluator._fact_first_response_format(model, context)["json_schema"]
+    assert empty["schema"]["properties"]["sections"]["properties"]["2"]["maxItems"] == 0
 
 
 def test_professional_overview_keeps_archival_cpi_out_of_current_kpis():

@@ -497,7 +497,7 @@ class EconomyEvaluator:
   def _fact_first_response_format(model, context):
     """Use a strict schema on configured model families with known support."""
     model = model.lower()
-    if not (model in ("gpt-4o", "gpt-4o-mini") or model.startswith(("gpt-4.1", "gpt-5"))
+    if not (model in ("gpt-4o", "gpt-4o-mini", "gpt-6-sol") or model.startswith(("gpt-4.1", "gpt-5"))
             or model.startswith("gpt-4o-2024-08") or model.startswith("gpt-4o-2024-11")):
       return {"type": "json_object"}
 
@@ -516,15 +516,15 @@ class EconomyEvaluator:
           ("fact", "fact_id", [f["fact_id"] for f in context["facts"] if not f["input_ids"]], False),
           ("comparison", "fact_ids", [f["fact_id"] for f in context["facts"] if not f["input_ids"]], True),
           ("derived_fact", "fact_id", [f["fact_id"] for f in context["facts"] if f["input_ids"]], False),
-          ("analysis", "analysis_ids", [a["analysis_id"] for a in context["approved_analyses"]], True),
-          ("missing_data", "indicator_code", [code for code, item in context["requirements"].get(scope, ()) if item is None], False),
+          ("analysis", "analysis_ids", [a["analysis_id"] for a in context["approved_analyses"].get(scope, ())], True),
+          ("missing_data", "indicator_code", [code for code, item in context["requirements"].get(scope.removeprefix("3."), ()) if item is None], False),
       ):
         if values:
           choices.append(obj({"type": enum([kind]), field: array(enum(values)) if plural else enum(values)}))
-      return array({"anyOf": choices})
+      return array({"anyOf": choices}) if choices else {**array({"type": "null"}), "maxItems": 0}
 
     sections = {str(section): blocks(str(section)) for section in (1, 2, 4, 5)}
-    sections["3"] = obj({scope: blocks(scope) for scope in fact_first.SECTION_NAMES})
+    sections["3"] = obj({scope: blocks(f"3.{scope}") for scope in fact_first.SECTION_NAMES})
     return {"type": "json_schema", "json_schema": {
         "name": "fact_first_v5", "strict": True,
         "schema": obj({"version": enum([fact_first.LIVE_VERSION]), "sections": obj(sections)}),
@@ -537,7 +537,7 @@ class EconomyEvaluator:
          "Sekcje 1, 2, 4, 5 są listami bloków. Sekcja 3 zawiera listy credits, prices, employment. "
          "Typy bloków i ich pola: fact(type, fact_id), comparison(type, fact_ids), "
          "derived_fact(type, fact_id), analysis(type, analysis_ids), missing_data(type, indicator_code). "
-         "Wybieraj od zera do czterech zatwierdzonych analysis_id w bloku. Ustal ich kolejność i miejsce. "
+         "Wybieraj od zera do czterech analysis_id z listy dla danej sekcji, np. 3.credits. Ustal ich kolejność. "
          "Możesz pozostawić sekcję bez bloków, gdy rejestr nie daje podstaw do odrębnego wniosku. "
          "Wyjaśnij dynamikę gospodarki, odrębne ryzyka, konsekwencje dla gospodarstw i firm oraz końcowy werdykt. "
          "Nie powielaj tego samego wniosku między sekcjami. Nie wywódź bieżących wniosków z archiwalnych odczytów. "
@@ -623,9 +623,11 @@ class EconomyEvaluator:
               "freshness": ReportIndicatorPolicy.fact_freshness(fact, as_of, registry) if not fact.input_ids else "",
           } for fact in (*registry.values(), *derived.values())],
           "requirements": requirements,
-          "approved_analyses": [
-              {"analysis_id": analysis.analysis_id, "text": analysis.text} for analysis in approved.values()
-          ],
+          "approved_analyses": {
+              section: [{"analysis_id": analysis.analysis_id, "text": analysis.text}
+                        for analysis in approved.values() if section in analysis.allowed_sections]
+              for section in ("1", "2", "4", "5", *(f"3.{key}" for key in fact_first.SECTION_NAMES))
+          },
           "untrusted_press_context": [
               {"title": str(item.get("title", "")), "description": str(item.get("content", ""))}
               for item in (search_news or [])
@@ -641,9 +643,10 @@ class EconomyEvaluator:
       started = time.perf_counter()
       step("START", input_summary=f"facts={len(registry)}")
       warnings = []
+      analysis_metadata = {}
       sections = fact_first.validate_and_render(
           candidate, registry, derived, requirements, as_of=as_of, expected_version=fact_first.LIVE_VERSION,
-          approved=approved, warnings=warnings,
+          approved=approved, warnings=warnings, analysis_metadata=analysis_metadata,
       )
       step("END", duration_ms=(time.perf_counter() - started) * 1000, output_summary="validation_passed=True")
     except Exception as error:
@@ -673,6 +676,7 @@ class EconomyEvaluator:
     verified_at = max((row.get("validated_at_utc") or "" for row in observations), default="")
     overview = fact_first.report_overview(registry, requirements, as_of=as_of, verified_at=verified_at)
     overview["publication_date"] = report_date
+    self.last_generation_diagnostics.update(analysis_metadata, analysis_warnings=warnings)
     for citation in citations:
       fact = registry[citation["observation_id"]]
       citation["indicator_name"] = fact.label
@@ -682,23 +686,25 @@ class EconomyEvaluator:
         "Braki bieżących danych oraz odczyty archiwalne ograniczają porównania."
     ))))
     if warnings:
-      message = f"Pominięto {len(warnings)} nieprawidłowych wyborów opcjonalnej analizy."
+      message = f"Pominięto {len(warnings)} nieprawidłowych wyborów opcjonalnych bloków lub wniosków."
       sections["5"] += f"\n\nOstrzeżenie walidacji: {message}"
-      self.last_generation_diagnostics["analysis_warnings"] = warnings
       logger.warning("%s run_id=%s", message, run_id)
       if diagnostics:
         diagnostics.event(logging.WARNING, message, run_id=run_id)
         try:
           diagnostics.write_rejected_candidate(run_id, {
               **snapshot, "candidate": candidate, "error_code": "OPTIONAL_ANALYSIS_OMITTED",
-              "warnings": warnings, "status": "ACCEPTED_WITH_WARNINGS",
+              "warnings": warnings, **analysis_metadata, "status": "ACCEPTED_WITH_WARNINGS",
           })
         except OSError as write_error:
           diagnostics.event(logging.ERROR, f"Nie zapisano migawki: {safe_error_message(write_error)}", run_id=run_id)
     assembled = self._assemble_report_from_sections(
         country, report_date, periods_summary, sections, citations, overview=overview,
     )
-    self.last_generation_diagnostics["generation_mode"] = "LIVE_AI_VALIDATED"
+    self.last_generation_diagnostics["generation_mode"] = (
+        "LIVE_AI_ANALYSIS_INCOMPLETE" if analysis_metadata["analysis_status"] == "INCOMPLETE"
+        else "LIVE_AI_VALIDATED"
+    )
     return f"{fact_first.REPORT_METADATA_PREFIX}{json.dumps(overview, ensure_ascii=False)}\n{assembled}"
 
   def _evaluate_legacy_from_v2(

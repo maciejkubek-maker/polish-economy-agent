@@ -9,7 +9,7 @@ from modules import fact_first
 from modules.report_indicator_policy import ReportIndicatorPolicy
 
 
-def replay_snapshot(snapshot, *, warnings=None):
+def replay_snapshot(snapshot, *, warnings=None, analysis_metadata=None):
     version = snapshot.get("version")
     if version not in (fact_first.VERSION, fact_first.PROFESSIONAL_VERSION, fact_first.LIVE_VERSION):
         raise fact_first.FactValidationError("UNSUPPORTED_VERSION", "Nieznana wersja migawki.")
@@ -27,7 +27,7 @@ def replay_snapshot(snapshot, *, warnings=None):
     return fact_first.validate_and_render(
         snapshot["candidate"], registry, derived, ReportIndicatorPolicy.fact_requirements(plan), as_of=as_of,
         expected_version=None if version == fact_first.VERSION else version,
-        approved=approved, warnings=warnings,
+        approved=approved, warnings=warnings, analysis_metadata=analysis_metadata,
     )
 
 
@@ -36,13 +36,15 @@ def main():
     parser.add_argument("snapshot", type=Path)
     args = parser.parse_args()
     warnings = []
+    analysis_metadata = {}
     try:
-        sections = replay_snapshot(json.loads(args.snapshot.read_text(encoding="utf-8")), warnings=warnings)
+        sections = replay_snapshot(json.loads(args.snapshot.read_text(encoding="utf-8")),
+                                   warnings=warnings, analysis_metadata=analysis_metadata)
     except fact_first.FactValidationError as error:
         print(json.dumps({"status": "REJECTED", "error_code": error.code, "details": error.details}))
         return 1
     print(json.dumps({"status": "ACCEPTED_WITH_WARNINGS" if warnings else "ACCEPTED",
-                      "sections": sections, "warnings": warnings}, ensure_ascii=False))
+                      "sections": sections, "warnings": warnings, **analysis_metadata}, ensure_ascii=False))
     return 0
 
 

@@ -667,7 +667,7 @@ def test_fact_first_synthesis_uses_configured_model_without_terminal_streaming(m
 
     report = EconomyEvaluator()._run_fact_first_synthesis(
         country="Polska",
-        context={"facts": [], "approved_analyses": [], "requirements": {}},
+        context={"facts": [], "approved_analyses": {}, "requirements": {}},
     )
 
     assert report == "poprawny raport GPT"
