@@ -395,7 +395,10 @@ class SQLiteV2Storage:
                 revision_type = obs.revision_type or "FINAL"
 
             obs_date = obs.observed_at_utc or datetime.now(timezone.utc).isoformat()
-            meta_json = json.dumps(obs.metadata) if getattr(obs, "metadata", None) else None
+            metadata = dict(obs.metadata or {})
+            if obs.publication_date is not None:
+                metadata["publication_date"] = obs.publication_date
+            meta_json = json.dumps(metadata) if metadata else None
 
             conn.execute("""
                 INSERT INTO observations (

@@ -672,6 +672,8 @@ class MacroPipelineV2:
                 else ("LIVE" if search_news else "UNAVAILABLE_NO_FALLBACK")
             ),
         }
+        if "economic_claims" in generation_diagnostics:
+            model_meta["economic_claims"] = generation_diagnostics["economic_claims"]
 
         temp_html_path = None
         t0_html = None

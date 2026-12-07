@@ -11,12 +11,14 @@ import re
 from types import MappingProxyType
 from urllib.parse import urlsplit
 
+from modules import economic_claims
 from modules.report_indicator_policy import FreshnessStatus, ReportIndicatorPolicy
 from modules.storage_v2 import DEFAULT_INDICATOR_CATALOG, DEFAULT_UNITS
 
 VERSION = "fact-first-v3"
 PROFESSIONAL_VERSION = "fact-first-v4"
 LIVE_VERSION = "fact-first-v5"
+REASONING_VERSION = "fact-first-v6"
 REPORT_METADATA_PREFIX = "FACT-FIRST-REPORT "
 MONTHS = ("styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
           "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień")
@@ -88,6 +90,7 @@ class Fact:
     effective: bool = False
     input_ids: tuple[str, ...] = ()
     methodology: str = ""
+    publication_date: str | None = None
 
     @property
     def label(self):
@@ -206,6 +209,7 @@ def build_fact_registry(observations, citations, *, run_id, as_of):
             run_id, row["evidence_id"], source_id, source_url, (citation["idx"],), frequency,
             bool(row.get("is_current_table") and institution == "NBP" and code in REFERENCES),
             methodology=str((row.get("metadata") or {}).get("gus_dbw_przekroj") or ""),
+            publication_date=(row.get("metadata") or {}).get("publication_date"),
         )
     _require(facts.keys() == by_id.keys(), "INVALID_CITATION", "Przypis bez zweryfikowanej obserwacji.")
     _require(bool(facts), "NO_VERIFIED_FACTS", "Brak zweryfikowanych obserwacji do raportu.")
@@ -514,21 +518,22 @@ def _select_analysis(block, approved, warnings, section, block_index):
 
 def validate_candidate(candidate, registry, derived, requirements, *, as_of=None,
                        approved=None, warnings=None, expected_version=None):
-    """Validate exact JSON shape and independently verify each interpretive sentence."""
+    """Validate the versioned report contract against the trusted registries."""
     _require(isinstance(candidate, str), "INVALID_JSON", "Odpowiedź musi być tekstem JSON.")
     try:
         data = json.loads(candidate, object_pairs_hook=_unique_object, parse_constant=_reject_json_constant)
     except (ValueError, RecursionError) as error:
         raise FactValidationError("INVALID_JSON", "Nie można odczytać odpowiedzi JSON.") from error
     _require(isinstance(data, dict) and data.keys() == {"version", "sections"}
-             and data["version"] in (VERSION, PROFESSIONAL_VERSION, LIVE_VERSION),
+             and data["version"] in (VERSION, PROFESSIONAL_VERSION, LIVE_VERSION, REASONING_VERSION),
              "INVALID_CONTRACT", "Nieobsługiwany kontrakt Fact-First.")
     version = data["version"]
     _require(expected_version is None or expected_version == version,
              "INVALID_CONTRACT", "Odpowiedź nie odpowiada bieżącej wersji kontraktu.")
     preapproved = version == LIVE_VERSION
+    reasoning = version == REASONING_VERSION
     _require(not preapproved or approved is not None, "MISSING_ANALYSIS_REGISTRY", "Brak rejestru analizy dla przebiegu.")
-    if preapproved:
+    if preapproved or reasoning:
         _require(all(item is None or item in registry for entries in requirements.values() for _, item in entries),
                  "INVALID_FACT_REGISTRY", "Wymagany odczyt nie istnieje w rejestrze.")
     warnings = [] if warnings is None else warnings
@@ -544,14 +549,28 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
         "missing_data": {"type", "indicator_code"},
     }
     all_facts = registry | derived
+    seen_claims = set()
     for section, blocks in [*((key, value) for key, value in sections.items() if key != "3"),
                             *sections["3"].items()]:
         location = f"3.{section}" if section in SECTION_NAMES else section
-        _require(isinstance(blocks, list) and (preapproved or bool(blocks) or section in requirements),
+        _require(isinstance(blocks, list) and (reasoning or preapproved or bool(blocks) or section in requirements),
                  "INVALID_BLOCK", "Sekcja wymaga listy bloków.")
         validated = []
         for block_index, block in enumerate(blocks):
             kind = block.get("type") if isinstance(block, dict) else None
+            if reasoning and kind == "claim":
+                claim = block.get("claim")
+                condition = ("block_shape" if block.keys() != {"type", "claim"}
+                             else economic_claims.claim_error(claim, registry, derived, seen_claims))
+                if condition:
+                    warnings.append({"code": "OPTIONAL_CLAIM_OMITTED", "condition": condition,
+                                     "section": location, "block_index": block_index})
+                else:
+                    seen_claims.add(claim["claim_id"])
+                    validated.append(block)
+                continue
+            _require(not (reasoning and kind == "analysis"), "INVALID_BLOCK",
+                     "V6 wymaga typowanego twierdzenia.")
             if kind == "analysis" and preapproved:
                 validated.append({"type": "analysis", "analysis_ids": _select_analysis(
                     block, approved, warnings, location, block_index,
@@ -582,13 +601,22 @@ def validate_candidate(candidate, registry, derived, requirements, *, as_of=None
                      "INVALID_FACT_IDS", "Wymagana jest lista różnych identyfikatorów.")
             allowed = {"derived_fact": derived, "analysis": all_facts}.get(kind, registry)
             unknown = [item for item in ids if item not in allowed]
-            if preapproved and unknown:
+            if (preapproved or reasoning) and unknown:
                 warnings.append({
                     "code": "OPTIONAL_FACT_OMITTED", "condition": "known_fact_id", "section": location,
                     "block_index": block_index, "block_type": kind, "fact_ids": unknown,
                 })
                 continue
             _require(not unknown, "UNKNOWN_FACT_ID", "Brak wskazanego faktu.")
+            if reasoning and kind == "comparison":
+                ordered = sorted((registry[item] for item in ids), key=lambda fact: fact.period_start)
+                condition = next((error for a, b in zip(ordered, ordered[1:])
+                                  if (error := _comparison_failure(a, b, consecutive=False))), None)
+                if condition:
+                    warnings.append({"code": "OPTIONAL_COMPARISON_OMITTED", "condition": condition,
+                                     "section": location, "block_index": block_index})
+                    continue
+                block["fact_ids"] = [fact.fact_id for fact in ordered]
             if kind == "analysis":
                 try:
                     _validate_analysis(block["text"], [all_facts[item] for item in ids])
@@ -665,13 +693,15 @@ def report_overview(registry, requirements, *, as_of, verified_at):
 
 def validate_and_render(candidate, registry, derived, requirements, *, as_of, expected_version=None,
                         approved=None, warnings=None, analysis_metadata=None):
+    warnings = [] if warnings is None else warnings
     sections = validate_candidate(candidate, registry, derived, requirements, as_of=as_of,
                                   approved=approved, warnings=warnings, expected_version=expected_version)
     version = json.loads(candidate)["version"]
-    professional = version in (PROFESSIONAL_VERSION, LIVE_VERSION)
+    professional = version in (PROFESSIONAL_VERSION, LIVE_VERSION, REASONING_VERSION)
     all_facts = registry | derived
     rendered_ids = set()
     rendered_claims = set()
+    accepted_claims = []
     history = {}
 
     def render(item):
@@ -686,6 +716,7 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
 
     def render_blocks(key, blocks):
         result = []
+        narrative = []
         required_ids = set()
         for code, primary in requirements.get(key, ()):
             value = render(primary) if primary else ""
@@ -698,7 +729,23 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             kind = block["type"]
             if kind == "missing_data" or kind == "fact" and block["fact_id"] in required_ids:
                 continue
-            if kind == "analysis" and version == LIVE_VERSION:
+            if kind == "claim":
+                claim = block["claim"]
+                supporting = [all_facts[item] for item in claim["supporting_fact_ids"]]
+                if claim["claim_type"] in economic_claims.FACT_TYPES:
+                    fact = supporting[0]
+                    value = render(fact.fact_id)
+                    if value:
+                        result.append(value)
+                    text = render_fact(fact, as_of=as_of, registry=registry, professional=True)
+                else:
+                    for fact in supporting:
+                        if value := render(fact.fact_id):
+                            result.append(value)
+                    text = claim["text"]
+                    narrative.append(economic_claims.render_narrative(claim, _references(supporting)))
+                accepted_claims.append({**claim, "text": text})
+            elif kind == "analysis" and version == LIVE_VERSION:
                 sentences = []
                 for analysis_id in block["analysis_ids"]:
                     if analysis_id not in rendered_claims:
@@ -727,7 +774,7 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
                 value = render(block["fact_id"])
                 if value:
                     result.append(value)
-        return "\n\n".join(result)
+        return "\n\n".join(result + narrative)
 
     rendered = {
         key: render_blocks(key, sections[key]) if key != "3" else "\n\n".join(
@@ -746,6 +793,15 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             analysis_metadata["analysis_status"] = status
         if status == "INCOMPLETE":
             rendered["5"] += "\n\nAnaliza niekompletna. Model nie wybrał żadnego z dopuszczonych wniosków."
+    if version == REASONING_VERSION:
+        has_interpretation = any(claim["claim_type"] in ("INFERENCE", "INTERPRETATION") for claim in accepted_claims)
+        roles = {claim["scenario_role"] for claim in accepted_claims if claim["claim_type"] == "SCENARIO"}
+        complete = has_interpretation and roles == set(economic_claims.SCENARIO_ROLES)
+        if analysis_metadata is not None:
+            analysis_metadata.update(analysis_status="COMPLETE" if complete else "INCOMPLETE",
+                                     economic_claims=accepted_claims)
+        if not complete:
+            rendered["5"] += "\n\nAnaliza niekompletna. Wymaga interpretacji oraz scenariusza bazowego i alternatywnego."
     if version == LIVE_VERSION and not rendered["2"]:
         rendered["2"] = "W tej sekcji nie przedstawiono zatwierdzonych wniosków o ryzyku."
     elif professional and not rendered["2"]:

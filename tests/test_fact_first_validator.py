@@ -88,6 +88,69 @@ def snapshot(candidate, rows=None, citations=None):
     }
 
 
+def economic_claim(kind="INTERPRETATION", **changes):
+    return {
+        "claim_id": "prices", "claim_type": kind,
+        "text": "Uporczywa inflacja może ograniczać siłę nabywczą przy sztywnych dochodach.",
+        "supporting_fact_ids": ["CPI"], "supporting_source_ids": ["SRC_GUS_DBW"],
+        "assumptions": [], "uncertainty": "MEDIUM",
+        "reason_for_uncertainty": "Koszyki wydatków gospodarstw są zróżnicowane.",
+        "time_horizon": None, "verification_conditions": [], "scenario_role": None,
+        **changes,
+    }
+
+
+def reasoning_candidate(*claims, extra_blocks=()):
+    data = json.loads(live_candidate(scope="1"))
+    data["version"] = ff.REASONING_VERSION
+    data["sections"]["1"] = [{"type": "claim", "claim": claim} for claim in claims] + list(extra_blocks)
+    return json.dumps(data)
+
+
+@pytest.mark.parametrize(("changes", "condition"), [
+    ({"claim_type": "FACT"}, "canonical_fact_only"),
+    ({"claim_type": "DERIVED_FACT", "text": None}, "canonical_fact_only"),
+    ({"claim_type": "SCENARIO", "assumptions": ["Stałe dochody"], "time_horizon": "Kolejny kwartał",
+      "verification_conditions": ["Sprawdź CPI"]}, "scenario_role"),
+    ({"claim_type": "FORECAST"}, "missing_conditional_metadata"),
+    ({"claim_type": "FORECAST", "supporting_fact_ids": [], "supporting_source_ids": []}, "missing_evidence"),
+    ({"claim_type": "HYPOTHESIS", "supporting_source_ids": ["SRC_NBP"]}, "matching_source_ids"),
+    ({"text": "Inflacja spadnie z prawdopodobieństwem 80%"}, "invalid_narrative"),
+    ({"text": "<script>alert('a')</script>"}, "invalid_narrative"),
+    ({"text": "Fałszywy przypis [99]"}, "invalid_narrative"),
+])
+def test_v6_omits_invalid_claim_but_preserves_report(changes, condition):
+    rows = observations("CPI")
+    candidate = reasoning_candidate(
+        economic_claim(**changes), economic_claim(claim_id="valid", text="Presja na domowe budżety jest możliwa."),
+    )
+    warnings = []
+    rendered = replay_snapshot({**snapshot(candidate, rows), "version": ff.REASONING_VERSION}, warnings=warnings)
+    assert [warning["condition"] for warning in warnings] == [condition]
+    assert "Presja na domowe budżety" in rendered["1"]
+    assert "Uporczywa inflacja" not in rendered["1"]
+
+
+def test_v6_rejects_noncomparable_series_and_requires_all_derived_sources():
+    rows = observations("CPI", "HICP", "NBP")
+    rows[-1]["is_current_table"] = True
+    derived_id = "DERIVED_PL_REAL_INTEREST_RATE"
+    claim = economic_claim(
+        "DERIVED_FACT", text=None, uncertainty=None, reason_for_uncertainty=None,
+        supporting_fact_ids=[derived_id], supporting_source_ids=["SRC_GUS_DBW", "SRC_NBP"],
+    )
+    warnings = []
+    metadata = {}
+    data = snapshot(reasoning_candidate(
+        claim, {**claim, "claim_id": "wrong", "supporting_source_ids": ["SRC_NBP"]},
+        extra_blocks=[{"type": "comparison", "fact_ids": ["CPI", "HICP"]}],
+    ), rows)
+    rendered = replay_snapshot({**data, "version": ff.REASONING_VERSION}, warnings=warnings, analysis_metadata=metadata)
+    assert "0,30 p.p." in rendered["1"]
+    assert [warning["condition"] for warning in warnings] == ["matching_source_ids", "same_indicator_code"]
+    assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices"]
+
+
 def test_run_0bebdc88da89_reconstructed_attribution():
     """Rekonstrukcja odrzuconego przypisania [4]. Pełna odpowiedź GPT jest niedostępna."""
     rows = observations("GDP", "UNEMP")
@@ -285,9 +348,10 @@ def test_reject_snapshot_redacts_and_replays_without_truncating(tmp_path, monkey
     assert replay_snapshot(accepted) == replay_snapshot(json.loads(json.dumps(accepted)))
 
 
-def pipeline_for_test(tmp_path, monkeypatch, rows=None):
+def pipeline_for_test(tmp_path, monkeypatch, rows=None, *, version=ff.LIVE_VERSION):
     monkeypatch.setattr(config, "OFFLINE_MODE", False)
     evaluator = EconomyEvaluator()
+    monkeypatch.setattr(evaluator, "fact_first_version", version)
     for method in ("_evaluate_legacy_from_v2", "_parse_candidate_payload", "_validate_structured_report",
                    "_detect_claim_indicator", "_verify_claim_context_consistency"):
         def unexpected(*args, **kwargs):
@@ -308,7 +372,8 @@ def pipeline_for_test(tmp_path, monkeypatch, rows=None):
         field: row[field] for field in ("observation_id", "indicator_code", "value_decimal", "period_start",
                                         "period_end", "frequency", "unit_code", "status", "country_code",
                                         "revision_type", "evidence_id")
-    }, metadata={"is_current_table": bool(row.get("is_current_table"))}) for row in rows]
+    }, publication_date=row.get("publication_date"),
+        metadata={"is_current_table": bool(row.get("is_current_table"))}) for row in rows]
     storage = SQLiteV2Storage(db_path=str(tmp_path / "test.db"))
     pipeline = MacroPipelineV2(db=storage, offline_mode=False, evaluator=evaluator, diagnostics_dir=tmp_path / "logs")
     monkeypatch.setattr(pipeline, "fetch_official_data", lambda _: (evidence, saved_observations, [], []))
@@ -326,6 +391,49 @@ def test_production_live_path_publishes_mocked_fact_first_report(tmp_path, monke
     assert "3,7%" in published["report_markdown"]
     assert "https://api-dbw.stat.gov.pl/cpi" in published["report_markdown"]
     assert "3,7%" in path.read_text(encoding="utf-8")
+
+
+def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, monkeypatch):
+    rows = observations("CPI")
+    rows[0]["publication_date"] = "2026-11-15"
+    pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows,
+                                          version=EconomyEvaluator.fact_first_version)
+    calls = []
+
+    def fake_openai(**kwargs):
+        assert kwargs["max_retries"] == 0
+        assert kwargs["model_kwargs"]["response_format"]["json_schema"]["name"] == "fact_first_v6"
+
+        def respond(prompt):
+            calls.append(prompt)
+            context = json.loads(prompt.messages[-1].content.split("Dane do analizy:\n", 1)[1])
+            assert context["facts"][0]["source_ids"] == ["SRC_GUS_DBW"]
+            assert context["facts"][0]["publication_date"] == "2026-11-15"
+            assert "approved_analyses" not in context
+            conditional = {
+                "time_horizon": "Kolejny kwartał", "assumptions": ["Dochody nominalne pozostają stabilne."],
+                "verification_conditions": ["Sprawdź kolejne odczyty CPI i dynamikę wynagrodzeń."],
+            }
+            return reasoning_candidate(
+                economic_claim(),
+                economic_claim("SCENARIO", claim_id="base", scenario_role="BASELINE", **conditional),
+                economic_claim("SCENARIO", claim_id="alt", scenario_role="ALTERNATIVE",
+                               text="Osłabienie presji cenowej może poprawić siłę nabywczą.", **conditional),
+                economic_claim("FORECAST", claim_id="unsupported"),
+            )
+
+        return RunnableLambda(respond)
+
+    monkeypatch.setattr(evaluator_module, "ChatOpenAI", fake_openai)
+    result = pipeline.run(output_html_path=str(tmp_path / "report.html"))
+    assert result.success, result.errors
+    assert len(calls) == 1
+    published = storage.get_latest_report("PL")
+    metadata = json.loads(published["model_metadata_json"])
+    assert metadata["analysis_status"] == "COMPLETE"
+    assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "base", "alt"]
+    assert metadata["analysis_warnings"][0]["condition"] == "missing_conditional_metadata"
+    assert "Scenariusz bazowy" in result.report_html and "Scenariusz alternatywny" in result.report_html
 
 
 def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_path, monkeypatch):

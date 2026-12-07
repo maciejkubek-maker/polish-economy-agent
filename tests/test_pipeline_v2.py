@@ -528,6 +528,7 @@ def test_valid_live_ai_report_is_archived_without_fallback(temp_v2_db, monkeypat
         "_run_fact_first_synthesis",
         lambda *args, **kwargs: valid_report,
     )
+    monkeypatch.setattr(evaluator, "fact_first_version", "fact-first-v5")
     pipeline = MacroPipelineV2(
         db=temp_v2_db,
         offline_mode=False,
@@ -624,6 +625,7 @@ def test_regression_run_89f71ad08c71_gpt_domain_urls_assembled_programmatically(
     })
     evaluator = EconomyEvaluator()
     monkeypatch.setattr(evaluator, "_run_fact_first_synthesis", lambda *args, **kwargs: gpt_candidate_output)
+    monkeypatch.setattr(evaluator, "fact_first_version", "fact-first-v5")
 
     pipeline = MacroPipelineV2(
         db=temp_v2_db,
