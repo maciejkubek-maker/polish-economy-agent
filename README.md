@@ -6,7 +6,17 @@
 
 ## English
 
-Polish Economy Agent builds a Polish macroeconomic report from official data. The local Flask app displays the published HTML, with original source links, observation periods and units. [Example report replayed from RUN_12bc7794a868](docs/MVP_SAMPLE_REPORT.md)
+**Version 0.3.0 · Fact-First Economic Reasoning MVP**
+
+Polish Economy Agent builds a Polish macroeconomic report from official data. The local Flask app displays the published HTML, with original source links, observation periods and units. [Approved LIVE report from 7 December 2026](docs/MVP_SAMPLE_REPORT.md)
+
+![Report header, economic indicators and trend analysis](docs/images/report-overview-v030.png)
+
+*Report overview and trends from LIVE run `RUN_d8a628a1941d`.*
+
+![Baseline and alternative scenarios with assumptions and verification conditions](docs/images/report-scenarios-v030.png)
+
+*Baseline and alternative scenarios from the same published report.*
 
 ### Data flow and Fact-First V6
 
@@ -47,7 +57,7 @@ uv run --offline --no-sync pytest -q
 uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json
 ```
 
-Release candidate audit: **366 tests passed**. The replay command reads a saved local snapshot and validates the original candidate without GPT or an application database. The sample was rendered from that replay. Snapshots are local diagnostic files and are excluded from Git. [Quality gates](docs/QUALITY_GATES.md)
+Release audit: **366 tests passed**. The replay command reads a saved local snapshot and validates the original candidate without GPT or an application database. Snapshots are local diagnostic files and are excluded from Git. The sample and screenshots use the approved LIVE report. [Quality gates](docs/QUALITY_GATES.md)
 
 ### MVP limitations
 
@@ -57,7 +67,17 @@ Release candidate audit: **366 tests passed**. The replay command reads a saved 
 
 ## Polski
 
-Polish Economy Agent sporządza raport makroekonomiczny Polski z oficjalnych danych. Lokalna aplikacja Flask prezentuje opublikowany HTML z linkami do źródeł, okresami i jednostkami obserwacji. [Przykładowy raport odtworzony z RUN_12bc7794a868](docs/MVP_SAMPLE_REPORT.md)
+**Wersja 0.3.0 · Fact-First Economic Reasoning MVP**
+
+Polish Economy Agent sporządza raport makroekonomiczny Polski z oficjalnych danych. Lokalna aplikacja Flask prezentuje opublikowany HTML z linkami do źródeł, okresami i jednostkami obserwacji. [Zatwierdzony raport LIVE z 7 grudnia 2026](docs/MVP_SAMPLE_REPORT.md)
+
+![Nagłówek raportu, wskaźniki gospodarcze i analiza trendów](docs/images/report-overview-v030.png)
+
+*Przegląd raportu i trendy z przebiegu LIVE `RUN_d8a628a1941d`.*
+
+![Scenariusz bazowy i alternatywny z założeniami oraz warunkami weryfikacji](docs/images/report-scenarios-v030.png)
+
+*Scenariusz bazowy i alternatywny z tego samego opublikowanego raportu.*
 
 ### Przepływ danych i Fact-First V6
 
@@ -98,7 +118,7 @@ uv run --offline --no-sync pytest -q
 uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json
 ```
 
-W audycie kandydata do wydania **zaliczono 366 testów**. Polecenie odtwarza walidację oryginalnego kandydata z lokalnej migawki, bez GPT i bez bazy aplikacji. Przykładowy raport wyrenderowano z tego odtworzenia. Migawki diagnostyczne pozostają poza Gitem. [Bramki jakości](docs/QUALITY_GATES.md)
+W audycie wydania **zaliczono 366 testów**. Polecenie odtwarza walidację oryginalnego kandydata z lokalnej migawki, bez GPT i bez bazy aplikacji. Migawki diagnostyczne pozostają poza Gitem. Przykład i zrzuty pochodzą z zatwierdzonego raportu LIVE. [Bramki jakości](docs/QUALITY_GATES.md)
 
 ### Ograniczenia MVP
 

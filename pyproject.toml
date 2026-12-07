@@ -1,6 +1,6 @@
 [project]
 name = "polish-economy-agent"
-version = "0.1.0"
+version = "0.3.0"
 requires-python = ">=3.11"
 dependencies = [
     "ddgs>=9.16.0",

@@ -62,10 +62,10 @@ Agent aktualizuje ten plik na `main`, publikuje commit i przekazuje właściciel
 ### DR-004 — Numer oznaczonego wydania MVP
 
 - **Zadanie** `FINAL_MVP_RELEASE_0_2_0`
-- **Status** `PENDING_REVIEW`
-- **Blokuje** oznaczenie i publikację wydania, przy zachowaniu przygotowanych zmian na `main`.
+- **Status** `ACCEPTED` · 2026-12-07
+- **Akceptacja właściciela** Opcja A. Wydanie używa wersji `0.3.0` i tagu `v0.3.0` po zaliczeniu bramki wydania.
 - **Problem** Lokalny i zdalny tag `v0.2.0` wskazują commit `d4aad2d576b624da297e7ee9d565eac2a7439043`.
 - **Opcja A** Wybrać po odbiorze nowy wolny numer, np. `v0.3.0`, i wtedy zsynchronizować wersję w `pyproject.toml` i `uv.lock`.
 - **Opcja B** Pozostawić kandydata na `main` bez tagu do czasu pisemnego ustalenia numeracji.
 - **Rekomendacja** Opcja A. Nowy numer zachowuje historię poprzedniego wydania i identyfikuje kontrakt V6 oraz aktualną ścieżkę publikacji.
-- **Dowody** [Raport odbioru MVP](TASK-FINAL-MVP-RELEASE-REPORT.md)
+- **Dowody** [Raport odbioru MVP](TASK-FINAL-MVP-RELEASE-REPORT.md) · [Raport wydania 0.3.0](TASK-RELEASE-V0-3-0-REPORT.md)
