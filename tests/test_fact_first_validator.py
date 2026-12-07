@@ -212,6 +212,69 @@ def test_v6_rejects_noncomparable_series_and_requires_all_derived_sources():
     assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices"]
 
 
+@pytest.mark.parametrize(("new_value", "direction", "delta", "phrase"), [
+    ("3.5", "UP", "0.3", "wzrost o 0,3 p.p."),
+    ("3.0", "DOWN", "-0.2", "spadek o 0,2 p.p."),
+    ("3.2", "UNCHANGED", "0.0", "bez zmian"),
+])
+def test_v6_compacts_cpi_dynamics_alongside_inference(new_value, direction, delta, phrase):
+    rows = observations("CPI", "CPI_PREVIOUS", "HICP", "GDP", "GDP_YOY", "LFS")
+    rows[0]["value_decimal"] = new_value
+    metadata = {}
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    series = ff.comparable_series(registry)
+    cpi = next(series for series in series if series["indicator_code"] == "PL_CPI_YOY")
+    assert cpi["latest_fact_id"] == "CPI" and cpi["historical_fact_ids"] == ["CPI_PREVIOUS"]
+    assert [(change["direction"], change["difference"], change["unit_code"]) for change in cpi["changes"]] == [
+        (direction, delta, "PP"),
+    ]
+    assert registry["LFS"].label == "Zharmonizowana stopa bezrobocia Eurostat (Polska)"
+    assert all(not item["changes"] for item in series if item is not cpi)
+    claim = economic_claim(supporting_fact_ids=["CPI", "CPI_PREVIOUS"])
+    candidate = json.loads(reasoning_candidate(
+        claim, extra_blocks=[{"type": "comparison", "fact_ids": ["CPI", "CPI_PREVIOUS"]}],
+    ))
+    candidate["sections"]["1"].reverse()
+    rendered = ff.validate_and_render(json.dumps(candidate), registry, {}, {}, as_of=AS_OF,
+                                      analysis_metadata=metadata)
+    paragraph = rendered["1"]
+    assert paragraph.startswith(claim["text"]) and phrase in paragraph
+    assert "Interpretacja." not in paragraph and "Niepewność" not in paragraph
+    assert "[1]" in paragraph and "[2]" in paragraph
+    assert paragraph.count("Inflacja CPI r/r") == 1
+    assert metadata["economic_claims"][0] == claim
+    assert metadata["analysis_coverage"]["trends"]["has_analysis"]
+    assert not metadata["analysis_coverage"]["firms"]["has_analysis"]
+
+
+def test_v6_distinguishes_gaps_and_different_gus_methodologies():
+    rows = observations("CPI", "CPI_PREVIOUS")
+    rows[0]["metadata"] = {"gus_dbw_przekroj": 1722}
+    rows[1].update(period_start="2026-08-01", period_end="2026-08-31", metadata={"gus_dbw_przekroj": 1722})
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    assert ff.comparable_series(registry)[0]["changes"][0]["consecutive_calendar_periods"] is False
+    rows[1].update(period_start="2025-12-01", period_end="2025-12-31", metadata={"gus_dbw_przekroj": 736})
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    assert len(ff.comparable_series(registry)) == 2
+    assert all(not item["changes"] for item in ff.comparable_series(registry))
+
+
+def test_v6_keeps_distinct_eurostat_datasets_out_of_the_same_series():
+    current = observations("HICP")[0]
+    current["source_url"] = "https://ec.europa.eu/api/data/teicp000?geo=PL"
+    previous = {**current, "observation_id": "HICP_PREVIOUS", "period_start": "2026-09-01",
+                "period_end": "2026-09-30", "source_url": "https://ec.europa.eu/api/data/prc_hicp_manr?geo=PL"}
+    rows = [current, previous]
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
+    assert len(ff.comparable_series(registry)) == 2
+    warnings = []
+    ff.validate_and_render(
+        reasoning_candidate(extra_blocks=[{"type": "comparison", "fact_ids": ["HICP", "HICP_PREVIOUS"]}]),
+        registry, {}, {}, as_of=AS_OF, warnings=warnings,
+    )
+    assert [warning["condition"] for warning in warnings] == ["same_methodology"]
+
+
 def test_run_0bebdc88da89_reconstructed_attribution():
     """Rekonstrukcja odrzuconego przypisania [4]. Pełna odpowiedź GPT jest niedostępna."""
     rows = observations("GDP", "UNEMP")
@@ -454,12 +517,14 @@ def test_production_live_path_publishes_mocked_fact_first_report(tmp_path, monke
     assert "3,7%" in path.read_text(encoding="utf-8")
 
 
-def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, monkeypatch):
-    rows = observations("CPI")
+@pytest.mark.parametrize("with_warning", [False, True])
+def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, monkeypatch, with_warning):
+    rows = observations("CPI", "CPI_PREVIOUS")
     rows[0]["publication_date"] = "2026-11-15"
     pipeline, storage = pipeline_for_test(tmp_path, monkeypatch, rows,
                                           version=EconomyEvaluator.fact_first_version)
     calls = []
+    candidates = []
 
     def fake_openai(**kwargs):
         assert kwargs["max_retries"] == 0
@@ -471,17 +536,24 @@ def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, 
             assert context["facts"][0]["source_ids"] == ["SRC_GUS_DBW"]
             assert context["facts"][0]["publication_date"] == "2026-11-15"
             assert "approved_analyses" not in context
+            series = context["comparable_series"][0]
+            assert series["latest_fact_id"] == "CPI"
+            assert series["historical_fact_ids"] == ["CPI_PREVIOUS"]
+            assert series["changes"][0]["difference"] == "0.5"
             conditional = {
                 "time_horizon": "Kolejny kwartał", "assumptions": ["Dochody nominalne pozostają stabilne."],
                 "verification_conditions": ["Sprawdź kolejne odczyty CPI i dynamikę wynagrodzeń."],
             }
-            return reasoning_candidate(
+            claims = [
                 economic_claim(),
                 economic_claim("SCENARIO", claim_id="base", scenario_role="BASELINE", **conditional),
                 economic_claim("SCENARIO", claim_id="alt", scenario_role="ALTERNATIVE",
                                text="Osłabienie presji cenowej może poprawić siłę nabywczą.", **conditional),
-                economic_claim("FORECAST", claim_id="unsupported"),
-            )
+            ]
+            if with_warning:
+                claims.append(economic_claim("FORECAST", claim_id="unsupported"))
+            candidates.append(reasoning_candidate(*claims))
+            return candidates[-1]
 
         return RunnableLambda(respond)
 
@@ -493,10 +565,22 @@ def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, 
     metadata = json.loads(published["model_metadata_json"])
     assert metadata["analysis_status"] == "COMPLETE"
     assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "base", "alt"]
-    assert metadata["analysis_warnings"][0]["condition"] == "missing_conditional_metadata"
+    assert [warning["condition"] for warning in metadata["analysis_warnings"]] == (
+        ["missing_conditional_metadata"] if with_warning else []
+    )
+    assert metadata["analysis_coverage"]["prices"]["data_available"]
+    assert not metadata["analysis_coverage"]["prices"]["has_analysis"]
     assert "Scenariusz bazowy" in result.report_html and "Scenariusz alternatywny" in result.report_html
     assert "<h3>Kredyty i Raty</h3>" in result.report_html
     assert "<li>Sprawdź kolejne odczyty CPI i dynamikę wynagrodzeń.</li>" in result.report_html
+    snapshot_path = tmp_path / "diagnostics" / f"{result.run_id}.json"
+    saved = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    assert saved["candidate"] == candidates[0]
+    assert saved["economic_claims"] == metadata["economic_claims"]
+    assert saved["status"] == ("ACCEPTED_WITH_WARNINGS" if with_warning else "ACCEPTED")
+    replay_path = tmp_path / "replay.html"
+    replay_snapshot(saved, html_path=replay_path)
+    assert replay_path.read_text(encoding="utf-8") == result.report_html
 
 
 def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_path, monkeypatch):

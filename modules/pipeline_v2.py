@@ -299,9 +299,9 @@ class MacroPipelineV2:
         )
         nbp_errs: List[str] = []
         try:
-            evi_eur, obs_eur = self.nbp.fetch_exchange_rate("EUR")
+            evi_eur, obs_eur = self.nbp.fetch_recent_exchange_rates("EUR")
             evidence_list.append(evi_eur)
-            observation_list.append(obs_eur)
+            observation_list.extend(obs_eur)
         except Exception as err:
             msg = f"Błąd NBP EUR: {err}"
             errors.append(msg)
@@ -310,9 +310,9 @@ class MacroPipelineV2:
             q_events.append(qid)
 
         try:
-            evi_usd, obs_usd = self.nbp.fetch_exchange_rate("USD")
+            evi_usd, obs_usd = self.nbp.fetch_recent_exchange_rates("USD")
             evidence_list.append(evi_usd)
-            observation_list.append(obs_usd)
+            observation_list.extend(obs_usd)
         except Exception as err:
             msg = f"Błąd NBP USD: {err}"
             errors.append(msg)
@@ -433,6 +433,11 @@ class MacroPipelineV2:
             evi_gus_unemp_m, obs_gus_unemp_m = self.gus.fetch_registered_unemployment_monthly_dbw()
             evidence_list.append(evi_gus_unemp_m)
             observation_list.append(obs_gus_unemp_m)
+            for evidence, observation in self.gus.fetch_dbw_history(
+                self.gus.fetch_registered_unemployment_monthly_dbw, obs_gus_unemp_m,
+            ):
+                evidence_list.append(evidence)
+                observation_list.append(observation)
         except Exception as err:
             msg = f"Błąd GUS DBW Miesięczna stopa bezrobocia: {err}"
             errors.append(msg)
@@ -455,6 +460,9 @@ class MacroPipelineV2:
             evi_cpi, obs_cpi = self.gus.fetch_cpi_dbw()
             evidence_list.append(evi_cpi)
             observation_list.append(obs_cpi)
+            for evidence, observation in self.gus.fetch_dbw_history(self.gus.fetch_cpi_dbw, obs_cpi):
+                evidence_list.append(evidence)
+                observation_list.append(observation)
         except Exception as err:
             msg = f"Błąd GUS DBW CPI: {err}"
             errors.append(msg)
@@ -673,6 +681,7 @@ class MacroPipelineV2:
         }
         if "economic_claims" in generation_diagnostics:
             model_meta["economic_claims"] = generation_diagnostics["economic_claims"]
+            model_meta["analysis_coverage"] = generation_diagnostics["analysis_coverage"]
 
         temp_html_path = None
         t0_html = None
@@ -942,6 +951,7 @@ class MacroPipelineV2:
                 "fallback_reason": generation_diagnostics.get("fallback_reason"),
                 "analysis_status": generation_diagnostics.get("analysis_status"),
                 "analysis_warnings": generation_diagnostics.get("analysis_warnings", []),
+                "analysis_coverage": generation_diagnostics.get("analysis_coverage", {}),
                 "report_id": report_id,
             })
             generation_level = (

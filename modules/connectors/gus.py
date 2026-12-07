@@ -16,9 +16,10 @@ Zgodność z AGENTS.md:
 """
 
 import calendar
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 import json
+import logging
 from types import MappingProxyType
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError
@@ -590,6 +591,20 @@ class GusConnector(BaseConnector):
             f"Nie można jednoznacznie ustalić miesiąca dla okres_id={okres_id} w GUS DBW. "
             "Użyj znanego identyfikatora okresu (1-12 lub 247-258) lub przekaż jawny parametr 'month'."
         )
+
+    def fetch_dbw_history(self, fetch, latest):
+        """Próbuje pobrać dwa poprzednie miesiące z niezależnymi dowodami DBW."""
+        if self.offline_mode:
+            return
+        month_start = date.fromisoformat(latest.period_start)
+        for _ in range(2):
+            previous = month_start - timedelta(days=1)
+            month_start = previous.replace(day=1)
+            try:
+                yield fetch(rok=previous.year, okres_id=246 + previous.month, month=previous.month)
+            except ConnectorException:
+                logging.getLogger(__name__).warning("Brak historii DBW %s za %s.",
+                                                    latest.indicator_code, previous.strftime("%Y-%m"))
 
     def _discover_latest_cpi_period(
         self, var_id: int = 305, przekroj_id: Optional[int] = None

@@ -28,6 +28,14 @@ GPT otrzymuje aktualne odczyty oraz do dwunastu okresów na wskaźnik z tego sam
 
 Błąd integralności blokuje raport. Błędne opcjonalne twierdzenie można pominąć z ostrzeżeniem. Raport z niekompletną analizą lub błędem komponentu może zostać opublikowany ze statusem `PARTIAL`. Ucieczka znaków i kontrola schematów URL chronią wyświetlany HTML. Walidator nie rozstrzyga zasadności przyczynowej swobodnego tekstu. [Bramki jakości](QUALITY_GATES.md)
 
+Raport łączy narrację GPT z porównywalnymi odczytami i różnicami obliczonymi w Pythonie. Typ, niepewność, uzasadnienie oraz powiązania z faktami i źródłami pozostają w metadanych SQLite i lokalnej migawce. Hipotezy, scenariusze i prognozy pokazują niepewność, założenia, horyzont i warunki weryfikacji także w HTML. Diagnostyka pokrycia wskazuje dostępność bieżących danych i obecność analizy w siedmiu obszarach. Te wskaźniki nie są oceną jakości narracji.
+
 ## Ścieżki offline i dalszy zakres
 
 Tryb demo wykorzystuje lokalne dane testowe i generator deterministyczny. Odtworzenie migawki uruchamia walidator na zapisanych wejściach i oryginalnym kandydacie, bez modelu i bazy aplikacji. Gemini jest rozważany do ekstrakcji lub dodatkowej interpretacji w przyszłości. Cache oraz przyrostowe pobieranie pozostają poza MVP. [Decyzje](DECISIONS.md) · [Przykładowy raport](MVP_SAMPLE_REPORT.md)
+
+Po walidacji LIVE zapisywana jest też lokalna migawka zaakceptowanego kandydata. Odtworzenie z zapisem HTML do osobnego pliku działa bez GPT.
+
+```bash
+uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json --html replay.html
+```

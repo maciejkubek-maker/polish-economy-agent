@@ -19,7 +19,7 @@ LABELS = dict(zip(CLAIM_TYPES, (
     "Fakt", "Fakt pochodny", "Wniosek", "Interpretacja", "Założenie",
     "Hipoteza", "Scenariusz", "Prognoza", "Ograniczenie",
 )))
-UNCERTAINTY_LABELS = dict(zip(UNCERTAINTIES, ("niska", "umiarkowana", "wysoka")))
+UNCERTAINTY_LABELS = dict(zip(UNCERTAINTIES, ("niską", "umiarkowaną", "wysoką")))
 
 
 def sources_for(fact, registry):
@@ -134,15 +134,21 @@ def claim_error(claim, registry, derived, seen):
     return None
 
 
-def render_narrative(claim, references):
-    label = LABELS[claim["claim_type"]]
-    if claim["scenario_role"]:
-        label += " bazowy" if claim["scenario_role"] == "BASELINE" else " alternatywny"
-    parts = [f"**{label}.** {claim['text']} {references}".strip()]
-    uncertainty = f"**Niepewność {UNCERTAINTY_LABELS[claim['uncertainty']]}.** {claim['reason_for_uncertainty']}"
+def render_narrative(claim, references, evidence=""):
+    kind = claim["claim_type"]
+    conditional = kind in ("HYPOTHESIS", "SCENARIO", "FORECAST")
+    prefix = ""
+    if conditional:
+        label = LABELS[kind]
+        if claim["scenario_role"]:
+            label += " bazowy" if claim["scenario_role"] == "BASELINE" else " alternatywny"
+        prefix = f"**{label}.** "
+    parts = [" ".join(filter(None, (prefix + claim["text"], references, evidence)))]
+    if conditional:
+        level = UNCERTAINTY_LABELS[claim["uncertainty"]]
+        parts.append(f"Ocena ma {level} niepewność. {claim['reason_for_uncertainty']}")
     if claim["time_horizon"]:
-        uncertainty += f" **Horyzont.** {claim['time_horizon']}"
-    parts.append(uncertainty)
+        parts.append(f"**Horyzont.** {claim['time_horizon']}")
     for field, caption in (("assumptions", "Założenia"), ("verification_conditions", "Warunki weryfikacji")):
         if claim[field]:
             items = "\n".join(f"- {item}" for item in claim[field])

@@ -561,13 +561,21 @@ class EconomyEvaluator:
         "Zwróć JSON fact-first-v6 z polami version i sections. Sekcje 1 (trendy), 2 (ryzyka), "
         "4 (firmy) i 5 (ocena i przyszłość) to listy bloków. Sekcja 3 zawiera listy credits, prices, employment. "
         "Blok ma type=claim i obiekt claim albo type=comparison i fact_ids z jednej porównywalnej serii. "
-        "Pisz naturalną, samodzielną analizę po polsku, wyjaśnij mechanizmy, przesłanki i kontrargumenty. "
+        "Zacznij pierwszym twierdzeniem w sekcji trendów od najważniejszej oceny kondycji gospodarki. "
+        "Następnie uzasadnij ją, łącząc tam, gdzie dowody na to pozwalają, aktywność, inflację, stopy i rynek pracy. "
+        "Pisz naturalną polszczyzną analityka. Odróżniaj odczyty, własne wnioskowanie, założenia i scenariusze. "
+        "Użyj porównywalnych szeregów i gotowych wyliczeń różnic. latest_fact_id to ostatni punkt danej serii, "
+        "a historyczne punkty odniesienia mogą obejmować luki. O aktualności odczytu decyduje pole freshness. "
         "Z porównywalnych okresów wyprowadź kierunek zmian i wskaż, gdzie między odczytami widać wzrost, spadek "
         "lub stabilizację. Oddziel zmianę poziomu od przyspieszenia lub spowolnienia dynamiki. "
+        "Niższa dodatnia dynamika CPI lub HICP oznacza wolniejszy wzrost cen. "
+        "Zachowaj odrębne szeregi CPI i HICP oraz bezrobocia rejestrowanego i zharmonizowanego Eurostatu. "
         "Dla gospodarstw domowych podaj konkretną konsekwencję dla budżetu, kredytu lub pracy i wyjaśnij mechanizm. "
         "Dla firm opisz konkretną konsekwencję dla popytu, kosztów, finansowania lub marż i wskaż, których firm dotyczy. "
         "Każdy wniosek przedstaw raz w najwłaściwszej sekcji. Komentarz o metodzie podaj tylko wtedy, "
-        "gdy wpływa na porównanie albo wniosek. W podsumowaniu skup się na ocenie i scenariuszach. "
+        "gdy wpływa na porównanie albo wniosek. Istotne zastrzeżenia ujmij w samym tekście. "
+        "Unikaj tautologii, ogólników i stanowczych ocen przy ograniczonych dowodach. "
+        "W scenariuszach wskaż przesłanki za i przeciw. W podsumowaniu skup się na ocenie i scenariuszach. "
         "Oddziel współwystępowanie od identyfikacji przyczyn. Nie utożsamiaj różnych definicji ani okresów. "
         "Odczytów archiwalnych używaj tylko jako historii. Gdy dowody nie rozstrzygają, opisz ograniczenie. "
         "Każdy claim ma unikatowy claim_id oraz claim_type: FACT, DERIVED_FACT, INFERENCE, INTERPRETATION, "
@@ -658,7 +666,7 @@ class EconomyEvaluator:
     ]
     snapshot = {
         "version": version, "run_id": run_id, "as_of": as_of.isoformat(),
-        "observations": snapshot_observations, "citations": citations,
+        "observations": snapshot_observations, "citations": citations, "country": country,
     }
     candidate = None
     started = time.perf_counter()
@@ -704,6 +712,8 @@ class EconomyEvaluator:
                       for analysis in approved.values() if section in analysis.allowed_sections]
             for section in ("1", "2", "4", "5", *(f"3.{key}" for key in fact_first.SECTION_NAMES))
         }
+      if reasoning:
+        context["comparable_series"] = fact_first.comparable_series(registry)
       function = "gpt_synthesis"
       started = time.perf_counter()
       step("START", input_summary=f"country={country}, model={config.OPENAI_MODEL}")
@@ -763,16 +773,19 @@ class EconomyEvaluator:
       logger.warning("%s run_id=%s", message, run_id)
       if diagnostics:
         diagnostics.event(logging.WARNING, message, run_id=run_id)
-        try:
-          diagnostics.write_rejected_candidate(run_id, {
-              **snapshot, "candidate": candidate, "error_code": "OPTIONAL_ANALYSIS_OMITTED",
-              "warnings": warnings, **analysis_metadata, "status": "ACCEPTED_WITH_WARNINGS",
-          })
-        except OSError as write_error:
-          diagnostics.event(logging.ERROR, f"Nie zapisano migawki: {safe_error_message(write_error)}", run_id=run_id)
     assembled = self._assemble_report_from_sections(
         country, report_date, periods_summary, sections, citations, overview=overview,
     )
+    if diagnostics and (reasoning or warnings):
+      try:
+        diagnostics.write_report_snapshot(run_id, {
+            **snapshot, "candidate": candidate, "warnings": warnings, **analysis_metadata,
+            "periods_summary": periods_summary, "verified_at": verified_at,
+            "status": "ACCEPTED_WITH_WARNINGS" if warnings else "ACCEPTED",
+            **({"error_code": "OPTIONAL_ANALYSIS_OMITTED"} if warnings else {}),
+        })
+      except OSError as write_error:
+        diagnostics.event(logging.ERROR, f"Nie zapisano migawki: {safe_error_message(write_error)}", run_id=run_id)
     self.last_generation_diagnostics["generation_mode"] = (
         "LIVE_AI_ANALYSIS_INCOMPLETE" if analysis_metadata["analysis_status"] == "INCOMPLETE"
         else "LIVE_AI_VALIDATED"

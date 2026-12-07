@@ -9,13 +9,15 @@ Obsługuje:
    GET https://static.nbp.pl/dane/stopy/stopy_procentowe.xml
 """
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
+import logging
 import xml.etree.ElementTree as ET
 from typing import Optional, Tuple
 
 from modules.connectors.base import (
     BaseConnector,
+    ConnectorException,
     DataNotFoundError,
     MacroObservation,
     RawEvidence,
@@ -36,10 +38,20 @@ class NbpConnector(BaseConnector):
     }
 
     def fetch_exchange_rate(self, currency_code: str) -> Tuple[RawEvidence, MacroObservation]:
-        """
-        Pobiera bieżący kurs średni wybranej waluty (EUR lub USD) z Tabeli A NBP.
-        Zwraca parę (RawEvidence, MacroObservation).
-        """
+        evidence, observations = self._fetch_exchange_rates(currency_code, limit=1)
+        return evidence, observations[0]
+
+    def fetch_recent_exchange_rates(self, currency_code: str) -> Tuple[RawEvidence, list[MacroObservation]]:
+        """Pobiera do pięciu notowań tabeli A, z niezależnym odczytem bieżącym w razie awarii serii."""
+        if not self.offline_mode:
+            try:
+                return self._fetch_exchange_rates(currency_code, limit=5)
+            except ConnectorException:
+                logging.getLogger(__name__).warning("Seria NBP %s niedostępna. Próba pobrania bieżącego kursu.", currency_code)
+        evidence, observation = self.fetch_exchange_rate(currency_code)
+        return evidence, [observation]
+
+    def _fetch_exchange_rates(self, currency_code, *, limit):
         code_upper = currency_code.upper().strip()
         if code_upper not in self.SUPPORTED_CURRENCIES:
             raise ValidationError(
@@ -47,30 +59,28 @@ class NbpConnector(BaseConnector):
             )
 
         indicator_code, unit_code = self.SUPPORTED_CURRENCIES[code_upper]
-        url = f"{self.BASE_REST_URL}/{code_upper}/?format=json"
+        suffix = f"last/{limit}/" if limit > 1 else ""
+        url = f"{self.BASE_REST_URL}/{code_upper}/{suffix}?format=json"
 
         status_code, payload_text, content_hash, retrieved_at_utc = self._execute_request(url)
 
         try:
-            data = json.loads(payload_text)
+            data = json.loads(payload_text, parse_float=Decimal)
         except json.JSONDecodeError as json_err:
             raise ValidationError(f"Błąd parsowania JSON z API NBP ({url}): {str(json_err)}") from json_err
 
+        if not isinstance(data, dict) or data.get("table", "A") != "A" or data.get("code", code_upper) != code_upper:
+            raise ValidationError("Odpowiedź NBP nie odpowiada walucie lub tabeli A.")
         rates = data.get("rates")
         if not rates or not isinstance(rates, list) or len(rates) == 0:
             raise DataNotFoundError(f"Brak notowań dla waluty {code_upper} w odpowiedzi NBP")
 
-        latest_rate = rates[-1]
-        raw_mid = latest_rate.get("mid")
-        effective_date = latest_rate.get("effectiveDate")
-        table_no = latest_rate.get("no", "")
-
-        if raw_mid is None or not effective_date:
-            raise ValidationError(f"Niekompletne dane notowania NBP: {latest_rate}")
-
-        # Walidacja dziedzinowa
-        val_str = self.validate_value(raw_mid, min_plausible=Decimal("0.5"), max_plausible=Decimal("20.0"))
-        iso_date = self.validate_iso_date(effective_date)
+        dated = [rate for rate in rates if isinstance(rate, dict) and isinstance(rate.get("effectiveDate"), str)]
+        if not dated:
+            raise ValidationError("Nie można ustalić daty notowania NBP.")
+        ordered = sorted(dated, key=lambda rate: rate["effectiveDate"], reverse=True)[:limit]
+        if len({rate["effectiveDate"] for rate in ordered}) != len(ordered):
+            raise ValidationError("Powtórzone daty notowań w odpowiedzi NBP.")
         validated_unit = self.validate_unit(unit_code)
         validated_freq = self.validate_frequency("DAILY")
 
@@ -84,26 +94,23 @@ class NbpConnector(BaseConnector):
             retrieved_at_utc=retrieved_at_utc,
         )
 
-        observation = MacroObservation(
-            indicator_code=indicator_code,
-            country_code="PL",
-            period_start=iso_date,
-            period_end=iso_date,
-            frequency=validated_freq,
-            value_decimal=val_str,
-            unit_code=validated_unit,
-            revision_type="FINAL",
-            status="VERIFIED",
-            evidence_id=evidence.evidence_id,
-            publication_date=iso_date,
-            metadata={
-                "table_no": table_no,
-                "currency_name": data.get("currency", ""),
-                "currency_code": code_upper,
-            },
-        )
-
-        return evidence, observation
+        observations = []
+        for index, rate in enumerate(ordered):
+            try:
+                iso_date = self.validate_iso_date(rate["effectiveDate"])
+                value = self.validate_value(rate.get("mid"), min_plausible=Decimal("0.5"), max_plausible=Decimal("20.0"))
+            except (ValidationError, InvalidOperation) as error:
+                if index == 0:
+                    raise ValidationError("Najnowsze notowanie NBP jest niepoprawne.") from error
+                continue
+            observations.append(MacroObservation(
+                indicator_code=indicator_code, country_code="PL", period_start=iso_date, period_end=iso_date,
+                frequency=validated_freq, value_decimal=value, unit_code=validated_unit, revision_type="FINAL",
+                status="VERIFIED", evidence_id=evidence.evidence_id, publication_date=iso_date,
+                metadata={"table_no": rate.get("no", ""), "currency_name": data.get("currency", ""),
+                          "currency_code": code_upper},
+            ))
+        return evidence, observations
 
     def fetch_reference_rate(self) -> Tuple[RawEvidence, MacroObservation]:
         """

@@ -9,7 +9,7 @@ from itertools import combinations
 import json
 import re
 from types import MappingProxyType
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from modules import economic_claims
 from modules.report_indicator_policy import FreshnessStatus, ReportIndicatorPolicy
@@ -28,6 +28,8 @@ CATALOG = {code: (name, unit, domain) for code, name, _, _, unit, domain, _ in D
 for reference in REFERENCES:
     _, unit, domain = CATALOG[reference]
     CATALOG[reference] = ("Stopa referencyjna NBP", unit, domain)
+_, unit, domain = CATALOG["PL_UNEMPLOYMENT_LFS_RATE"]
+CATALOG["PL_UNEMPLOYMENT_LFS_RATE"] = ("Zharmonizowana stopa bezrobocia Eurostat (Polska)", unit, domain)
 FREQUENCIES = {code: frequency for code, _, _, frequency, *_ in DEFAULT_INDICATOR_CATALOG}
 SYMBOLS = {code: symbol for code, _, symbol, *_ in DEFAULT_UNITS}
 SYMBOLS["PP"] = "p.p."
@@ -204,11 +206,16 @@ def build_fact_registry(observations, citations, *, run_id, as_of):
                      "indicator_code", "evidence_id", "source_id", "period_start", "period_end",
                      "unit_code", "value_decimal", "run_id",
                  )), "INVALID_CITATION", "Przypis nie wskazuje dokładnie tej obserwacji.")
+        methodology = str((row.get("metadata") or {}).get("gus_dbw_przekroj") or "")
+        if source_id == "SRC_EUROSTAT" and "/data/" in url.path:
+            dimensions = {"age", "coicop", "geo", "na_item", "s_adj", "sex", "unit"}
+            series_parameters = sorted((key, value) for key, value in parse_qsl(url.query) if key in dimensions)
+            methodology = json.dumps([url.path.rstrip("/").rsplit("/", 1)[-1], series_parameters])
         facts[fact_id] = Fact(
             fact_id, code, value, unit, start, end, "PL" if country == "Polska" else country,
             run_id, row["evidence_id"], source_id, source_url, (citation["idx"],), frequency,
             bool(row.get("is_current_table") and institution == "NBP" and code in REFERENCES),
-            methodology=str((row.get("metadata") or {}).get("gus_dbw_przekroj") or ""),
+            methodology=methodology,
             publication_date=(row.get("metadata") or {}).get("publication_date"),
         )
     _require(facts.keys() == by_id.keys(), "INVALID_CITATION", "Przypis bez zweryfikowanej obserwacji.")
@@ -348,8 +355,11 @@ def _recent(fact, as_of, registry):
     )
 
 
+SERIES_FIELDS = ("indicator_code", "source_id", "country_code", "unit_code", "frequency", "methodology")
+
+
 def _comparison_failure(older, newer, *, consecutive=True):
-    for field in ("indicator_code", "source_id", "country_code", "unit_code", "frequency", "methodology"):
+    for field in SERIES_FIELDS:
         if getattr(older, field) != getattr(newer, field):
             return f"same_{field}"
     if older.input_ids or newer.input_ids:
@@ -364,6 +374,43 @@ def _comparison_failure(older, newer, *, consecutive=True):
 
 def _comparable(older, newer):
     return _comparison_failure(older, newer) is None
+
+
+def _series_key(fact):
+    return tuple(getattr(fact, field) for field in SERIES_FIELDS)
+
+
+def _series_groups(facts):
+    groups = {}
+    for fact in facts:
+        groups.setdefault(_series_key(fact), {})[fact.fact_id] = fact
+    return [sorted(group.values(), key=lambda fact: (fact.period_start, fact.period_end, fact.fact_id))
+            for group in groups.values()]
+
+
+def _change(older, newer):
+    if _comparison_failure(older, newer, consecutive=False):
+        return None
+    with localcontext() as context:
+        context.prec = 100
+        delta = newer.value_decimal - older.value_decimal
+    return {
+        "from_fact_id": older.fact_id, "to_fact_id": newer.fact_id,
+        "direction": "UP" if delta > 0 else "DOWN" if delta < 0 else "UNCHANGED",
+        "difference": str(abs(delta) if delta == 0 else delta),
+        "unit_code": "PP" if newer.unit_code == "PCT" else newer.unit_code,
+        "consecutive_calendar_periods": _comparable(older, newer),
+    }
+
+
+def comparable_series(registry):
+    """Chronological evidence and pairwise changes. Each series has its own latest reading."""
+    return [{
+        **dict(zip(SERIES_FIELDS, (getattr(facts[-1], field) for field in SERIES_FIELDS))),
+        "latest_fact_id": facts[-1].fact_id,
+        "historical_fact_ids": [fact.fact_id for fact in facts[:-1] if fact.period_end < facts[-1].period_start],
+        "changes": [change for older, newer in zip(facts, facts[1:]) if (change := _change(older, newer))],
+    } for facts in _series_groups(registry.values())]
 
 
 def _analysis_error(condition, message):
@@ -651,6 +698,26 @@ def render_fact(fact, *, as_of, registry, professional=False):
     return f"{fact.label}: {val}{'' if symbol == '%' else ' '}{symbol} {refs} ({period(fact)}{freshness})."
 
 
+def _render_series(facts, *, as_of, registry):
+    changes = [_change(older, newer) for older, newer in zip(facts, facts[1:])]
+    if not changes or None in changes:
+        return " ".join(render_fact(fact, as_of=as_of, registry=registry, professional=True) for fact in facts)
+    points = []
+    for fact in facts:
+        value = format(fact.value_decimal, "f").replace(".", ",")
+        symbol = SYMBOLS[fact.unit_code]
+        freshness = ReportIndicatorPolicy.fact_freshness(fact, as_of, registry)
+        points.append(f"{value}{'' if symbol == '%' else ' '}{symbol} ({published_period(fact)}{freshness}) {_references((fact,))}")
+    delta = _change(facts[0], facts[-1])
+    summary = ""
+    if delta["unit_code"] == "PP":
+        value = Decimal(delta["difference"])
+        direction = {"UP": "wzrost", "DOWN": "spadek", "UNCHANGED": "bez zmian"}[delta["direction"]]
+        magnitude = format(abs(value), "f").replace(".", ",")
+        summary = f". Między skrajnymi odczytami {direction}" + (f" o {magnitude} p.p." if value else "")
+    return f"{facts[0].label} — " + ", ".join(points) + summary + ("" if summary.endswith(".") else ".")
+
+
 def report_overview(registry, requirements, *, as_of, verified_at):
     cards = []
     charts = []
@@ -705,6 +772,71 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
     rendered_claims = set()
     accepted_claims = []
     history = {}
+    coverage = {}
+
+    def evidence_text(facts):
+        sentences = []
+        for series in _series_groups(facts):
+            ids = {fact.fact_id for fact in series}
+            if ids - rendered_ids:
+                sentences.append(_render_series(series, as_of=as_of, registry=registry))
+                rendered_ids.update(ids)
+        return " ".join(sentences)
+
+    def render_reasoning_blocks(key, blocks):
+        result = []
+        claims = []
+        prose = []
+        explicit = []
+        missing_indicators = []
+        anchors = []
+        for code, primary in requirements.get(key, ()):
+            fact = registry.get(primary)
+            if fact:
+                anchors.append(fact)
+            if not fact or not _recent(fact, as_of, registry):
+                missing_indicators.append(code)
+        for block in blocks:
+            kind = block["type"]
+            if kind == "missing_data":
+                continue
+            if kind == "claim":
+                claim = block["claim"]
+                supporting = [all_facts[item] for item in claim["supporting_fact_ids"]]
+                if claim["claim_type"] in economic_claims.FACT_TYPES:
+                    text = render_fact(supporting[0], as_of=as_of, registry=registry, professional=True)
+                    explicit.extend(supporting)
+                else:
+                    text = claim["text"]
+                    prose.append((claim, supporting))
+                claims.append({**claim, "text": text})
+            else:
+                ids = block["fact_ids"] if kind == "comparison" else [block["fact_id"]]
+                explicit.extend(all_facts[item] for item in ids)
+        remaining = explicit + anchors
+        for claim, supporting in prose:
+            keys = {_series_key(fact) for fact in supporting}
+            related = [fact for fact in remaining if _series_key(fact) in keys]
+            remaining = [fact for fact in remaining if _series_key(fact) not in keys]
+            evidence = evidence_text(supporting + related)
+            result.append(economic_claims.render_narrative(claim, _references(supporting), evidence))
+        result.append(evidence_text(remaining))
+        if missing_indicators:
+            result.append("Brak aktualnego odczytu: " + ", ".join(CATALOG[code][0] for code in missing_indicators) + ".")
+        accepted_claims.extend(claims)
+        area = {"1": "trends", "2": "risks", "4": "firms", "5": "outlook"}.get(key, key)
+        # With no designated anchors, any current data can inform this area.
+        available = any(_recent(fact, as_of, registry) for fact in (
+            anchors if key in requirements else registry.values()
+        ))
+        interpreted = any(claim["claim_type"] in ("INFERENCE", "INTERPRETATION", "HYPOTHESIS", "FORECAST")
+                          for claim in claims)
+        coverage[area] = {
+            "data_available": available, "has_analysis": interpreted, "missing_indicators": missing_indicators,
+            "claim_ids": [claim["claim_id"] for claim in claims],
+            "scenario_roles": sorted({claim["scenario_role"] for claim in claims if claim["claim_type"] == "SCENARIO"}),
+        }
+        return "\n\n".join(filter(None, result))
 
     def render(item):
         if professional and item in rendered_ids:
@@ -717,8 +849,9 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
         return render_fact(fact, as_of=as_of, registry=registry, professional=professional)
 
     def render_blocks(key, blocks):
+        if version == REASONING_VERSION:
+            return render_reasoning_blocks(key, blocks)
         result = []
-        narrative = []
         required_ids = set()
         for code, primary in requirements.get(key, ()):
             value = render(primary) if primary else ""
@@ -731,23 +864,7 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             kind = block["type"]
             if kind == "missing_data" or kind == "fact" and block["fact_id"] in required_ids:
                 continue
-            if kind == "claim":
-                claim = block["claim"]
-                supporting = [all_facts[item] for item in claim["supporting_fact_ids"]]
-                if claim["claim_type"] in economic_claims.FACT_TYPES:
-                    fact = supporting[0]
-                    value = render(fact.fact_id)
-                    if value:
-                        result.append(value)
-                    text = render_fact(fact, as_of=as_of, registry=registry, professional=True)
-                else:
-                    for fact in supporting:
-                        if value := render(fact.fact_id):
-                            result.append(value)
-                    text = claim["text"]
-                    narrative.append(economic_claims.render_narrative(claim, _references(supporting)))
-                accepted_claims.append({**claim, "text": text})
-            elif kind == "analysis" and version == LIVE_VERSION:
+            if kind == "analysis" and version == LIVE_VERSION:
                 sentences = []
                 for analysis_id in block["analysis_ids"]:
                     if analysis_id not in rendered_claims:
@@ -776,7 +893,7 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
                 value = render(block["fact_id"])
                 if value:
                     result.append(value)
-        return "\n\n".join(result + narrative)
+        return "\n\n".join(result)
 
     rendered = {}
     for key in ("1", "2", "3", "4", "5"):
@@ -814,11 +931,16 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             missing.append("scenariusza alternatywnego")
         if analysis_metadata is not None:
             analysis_metadata.update(analysis_status="INCOMPLETE" if missing else "COMPLETE",
-                                     economic_claims=accepted_claims)
+                                     economic_claims=accepted_claims, analysis_coverage=coverage)
         if missing:
             rendered["5"] += "\n\nAnaliza niekompletna. W raporcie brakuje " + ", ".join(missing) + "."
     if version == LIVE_VERSION and not rendered["2"]:
         rendered["2"] = "W tej sekcji nie przedstawiono zatwierdzonych wniosków o ryzyku."
+    elif version == REASONING_VERSION and not rendered["2"]:
+        rendered["2"] = (
+            "Model nie przedstawił odrębnej oceny ryzyka dla dostępnych odczytów."
+            if coverage["risks"]["data_available"] else "Brak aktualnych odczytów do oceny ryzyka."
+        )
     elif professional and not rendered["2"]:
         rendered["2"] = "Dostępne odczyty nie uzasadniają odrębnego wniosku o ryzyku w tej analizie."
     return rendered

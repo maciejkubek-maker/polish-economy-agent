@@ -409,6 +409,39 @@ class TestNbpConnector:
         assert obs.value_decimal == "3.9251"
         assert obs.unit_code == "USD_PLN"
 
+    @pytest.mark.parametrize("currency", ["EUR", "USD"])
+    def test_recent_rates_share_only_the_real_series_evidence(self, monkeypatch, currency):
+        connector = NbpConnector(offline_mode=False)
+        body = {"table": "A", "code": currency, "rates": [
+            {"effectiveDate": f"2026-10-{day}", "mid": None if day == 27 else 4.12}
+            for day in (26, 30, 28, 27, 29, 25)
+        ]}
+        calls = []
+
+        def execute(url):
+            calls.append(url)
+            return 200, json.dumps(body), "digest", "2026-10-30T00:00:00Z"
+
+        monkeypatch.setattr(connector, "_execute_request", execute)
+        evidence, rows = connector.fetch_recent_exchange_rates(currency)
+        assert calls == [f"https://api.nbp.pl/api/exchangerates/rates/A/{currency}/last/5/?format=json"]
+        assert [row.period_end for row in rows] == [f"2026-10-{day}" for day in (30, 29, 28, 26)]
+        assert all(row.evidence_id == evidence.evidence_id and row.publication_date == row.period_end for row in rows)
+        assert evidence.source_url == calls[0] and json.loads(evidence.payload_text) == body
+
+    def test_recent_rates_fall_back_to_current_request(self, monkeypatch):
+        connector = NbpConnector(offline_mode=False)
+
+        def execute(url):
+            if "/last/5/" in url:
+                raise DataNotFoundError("missing series")
+            return 200, NBP_EUR_JSON, "digest", "2026-10-30T00:00:00Z"
+
+        monkeypatch.setattr(connector, "_execute_request", execute)
+        evidence, rows = connector.fetch_recent_exchange_rates("EUR")
+        assert len(rows) == 1 and rows[0].value_decimal == "4.3955"
+        assert evidence.source_url.endswith("/EUR/?format=json")
+
     def test_fetch_reference_rate_xml_success(self):
         connector = NbpConnector(offline_mode=True)
         connector.register_fixture("stopy_procentowe.xml", NBP_RATES_XML)
@@ -1182,6 +1215,33 @@ class TestGusConnector:
         assert observation.value_decimal == "3.5"
         assert "id-przekroj=1722" in evidence.source_url and "numer-strony=1" in evidence.source_url
         assert all("id-rok=2025" not in url for url in requests)
+
+    def test_dbw_history_uses_previous_year_and_its_cpi_methodology(self, monkeypatch):
+        connector = GusConnector(offline_mode=False)
+        requests = []
+
+        def execute(url):
+            requests.append(url)
+            if "id-okres=257" in url:
+                return 404, "", "", ""
+            if "id-rok=2026" in url:
+                period = {"id-rok": 2026, "id-okres": 247, "id-przekroj": 1722, "id-pozycja-1": 33617,
+                          "id-pozycja-2": 14916914, "id-pozycja-3": 6902025}
+            else:
+                period = {"id-rok": 2025, "id-okres": 258, "id-przekroj": 736}
+            return 200, json.dumps({"data": [{
+                **period, "id-zmienna": 305, "id-sposob-prezentacji-miara": 5, "wartosc": "103.50",
+            }]}), "digest", "2026-02-01T00:00:00Z"
+
+        monkeypatch.setattr(connector, "_execute_request", execute)
+        _, latest = connector.fetch_cpi_dbw(rok=2026, okres_id=247)
+        history = list(connector.fetch_dbw_history(connector.fetch_cpi_dbw, latest))
+        assert len(requests) == 3 and len(history) == 1
+        assert "id-przekroj=736&id-rok=2025&id-okres=258" in requests[1]
+        assert "id-przekroj=736&id-rok=2025&id-okres=257" in requests[2]
+        evidence, previous = history[0]
+        assert previous.period_end == "2025-12-31" and previous.evidence_id == evidence.evidence_id
+        assert latest.metadata["gus_dbw_przekroj"] != previous.metadata["gus_dbw_przekroj"]
 
     def test_cpi_api_error_does_not_fall_through_to_archival_period(self, monkeypatch):
         connector = GusConnector(offline_mode=False)

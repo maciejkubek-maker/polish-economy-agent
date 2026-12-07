@@ -194,6 +194,9 @@ class PipelineDiagnostics:
         os.replace(temporary_path, self.summary_path)
 
     def write_rejected_candidate(self, run_id: str, snapshot: Mapping[str, Any]) -> Path:
+        return self.write_report_snapshot(run_id, snapshot)
+
+    def write_report_snapshot(self, run_id: str, snapshot: Mapping[str, Any]) -> Path:
         if not re.fullmatch(r"RUN_[A-Za-z0-9_-]+", run_id):
             raise OSError("Invalid run ID for diagnostics")
         directory = self.log_dir.parent / "diagnostics" if self.log_dir.name == "logs" else self.log_dir / "diagnostics"
