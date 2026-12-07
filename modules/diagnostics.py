@@ -316,6 +316,8 @@ def base_run_summary(*, run_id: str, offline_mode: bool) -> dict[str, Any]:
         "fallback_reason": None,
         "tavily_status": "NOT_RUN",
         "tavily_results_count": 0,
+        "records_fetched": 0,
+        "observations_saved": 0,
         "verified_indicators_count": 0,
         "missing_indicators": list(EXPECTED_REPORT_INDICATORS),
         "report_id": None,

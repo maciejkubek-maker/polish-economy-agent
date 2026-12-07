@@ -13,6 +13,7 @@
 - [ ] Jednoznaczna identyfikacja definicji wskaźnika i okresu.
 - [ ] Testy na: separator dziesiętny, jednostki, brak danych, lata i kwartały rzymskie, różne formaty okresów, rewizje, duplikaty.
 - [ ] Dane konfliktowe oznaczone, brak arbitralnego wyboru LLM.
+- [ ] Powtórny odczyt zachowuje wersję i dowód z bieżącego przebiegu. Licznik wierszy zapisanych odzwierciedla faktyczne inserty.
 - [ ] Testowane przypadki API niedostępne/nieaktualne/niezgodne ze źródłem wtórnym.
 
 ## Gate C: bezpieczeństwo
@@ -33,11 +34,19 @@
 - [ ] Wnioski LLM nie są przedstawiane jako źródłowe obserwacje.
 - [ ] Konflikty oraz brak danych są oznaczone w raporcie.
 - [ ] Dostępny test generowania raportu na deterministycznej fixture bez API.
+- [ ] LIVE zachowuje V6 oraz własną analizę GPT. Swobodna interpretacja ekonomiczna wymaga przeglądu merytorycznego.
+
+## Gate F — odbiór MVP
+
+- [ ] Pełne testy offline zaliczone, a README podaje sprawdzoną liczbę testów.
+- [ ] Oryginalna migawka `RUN_12bc7794a868` daje `COMPLETE`, zero ostrzeżeń i oba scenariusze w HTML.
+- [ ] Sumy kontrolne baz, migawki i HTML produkcyjnego są identyczne przed i po weryfikacji.
+- [ ] Sprawdzono lokalne i zdalne tagi. Utworzenie wolnego tagu następuje po końcowym odbiorze.
 
 ## Uruchamianie (po instalacji zależności)
 ```bash
-uv sync --group dev
-uv run pytest -q
+uv sync --offline --locked --group dev
+uv run --offline --no-sync pytest -q
 ```
 Nie zakładać CI, dopóki nie zostanie skonfigurowane. Sam log testów przekazany przez Codexa nie zastępuje kontroli patcha.
 

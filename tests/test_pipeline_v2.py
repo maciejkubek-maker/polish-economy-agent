@@ -14,6 +14,7 @@ Weryfikuje:
 9. Brak jakichkolwiek płatnych wywołań API podczas testów (100% offline).
 """
 
+from dataclasses import replace
 import hashlib
 import json
 import os
@@ -237,6 +238,70 @@ def test_pipeline_v2_idempotency(temp_v2_db):
     assert current_count_2 == current_count_1
     # Zarejestrowano 2 przebiegi w ingestion_runs
     assert temp_v2_db.count_table("ingestion_runs") == 2
+    assert obs_count_2 - obs_count_1 == res2.observations_saved
+    assert res2.observations_saved == res2.records_fetched == res2.records_validated
+    latest = temp_v2_db.get_latest_verified_observations("PL", run_id=res2.run_id)
+    assert latest and all(row["run_id"] == res2.run_id for row in latest)
+    assert all(row["version_number"] == 1 and row["revision_type"] == "FINAL" for row in latest)
+
+
+@pytest.mark.parametrize("difference", [
+    {"value_decimal": "3.7"},
+    {"indicator_code": "PL_CPI_MOM", "value_decimal": "3.7"},
+    {"unit_code": "INDEX_POINTS", "value_decimal": "3.7"},
+    {"period_end": "2026-10-30", "value_decimal": "3.7"},
+    {"frequency": "DAILY", "value_decimal": "3.7"},
+    {"metadata": {"gus_dbw_przekroj": "other"}, "value_decimal": "3.7"},
+])
+def test_observation_revision_requires_same_series_and_changed_value(temp_v2_db, difference):
+    pipeline = MacroPipelineV2(db=temp_v2_db, offline_mode=True)
+    first_run = temp_v2_db.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
+    first_evidence = RawEvidence(
+        evidence_id="EVI_FIRST", source_id="SRC_GUS_DBW", source_url="https://api-dbw.stat.gov.pl/cpi",
+        document_type="API_RESPONSE", content_hash="hash", payload_text="{}",
+        status_code=200, retrieved_at_utc="2026-11-02T00:00:00Z",
+    )
+    first = MacroObservation(
+        observation_id="OBS_FIRST", indicator_code="PL_CPI_YOY", country_code="PL",
+        period_start="2026-10-01", period_end="2026-10-31", frequency="MONTHLY",
+        value_decimal="3.50", unit_code="PCT", revision_type="FINAL", status="VERIFIED",
+        evidence_id=first_evidence.evidence_id, metadata={"gus_dbw_przekroj": "current"},
+    )
+    assert pipeline.store_official_data([first_evidence], [first], first_run) == (1, 1)
+
+    next_run = temp_v2_db.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
+    evidence = replace(first_evidence, evidence_id="EVI_NEXT")
+    repeat = replace(first, observation_id="OBS_REPEAT", evidence_id=evidence.evidence_id, value_decimal="3.500")
+    assert pipeline.store_official_data([evidence, evidence], [repeat, repeat], next_run) == (1, 1)
+    assert pipeline.store_official_data([evidence], [repeat], next_run) == (0, 0)
+    repeated = temp_v2_db.get_observation_history("PL_CPI_YOY", run_id=next_run)
+    assert [(row["observation_id"], row["version_number"], row["revision_type"], row["supersedes_id"])
+            for row in repeated] == [("OBS_REPEAT", 1, "FINAL", None)]
+    assert repeated[0]["evidence_id"] == "EVI_NEXT" and repeated[0]["run_id"] == next_run
+
+    changed = replace(repeat, observation_id="OBS_CHANGED", **difference)
+    assert temp_v2_db.save_observations([changed], run_id=next_run) == 1
+    history = temp_v2_db.get_observation_history(changed.indicator_code, run_id=next_run)
+    saved = next(row for row in history if row["observation_id"] == "OBS_CHANGED")
+    comparable = set(difference) == {"value_decimal"}
+    assert (saved["version_number"], saved["revision_type"]) == ((2, "REVISED") if comparable else (1, "FINAL"))
+    assert (saved["supersedes_id"] in {"OBS_FIRST", "OBS_REPEAT"}) == comparable
+
+
+def test_pipeline_reports_only_observation_rows_inserted(temp_v2_db, monkeypatch, tmp_path):
+    pipeline = MacroPipelineV2(db=temp_v2_db, offline_mode=True, diagnostics_dir=tmp_path / "logs")
+    fetch = pipeline.fetch_official_data
+
+    def fetch_with_repeated_id(run_id):
+        evidence, observations, quality, errors = fetch(run_id)
+        return evidence, observations + [observations[0]], quality, errors
+
+    monkeypatch.setattr(pipeline, "fetch_official_data", fetch_with_repeated_id)
+    result = pipeline.run(force_refresh=False)
+    summary = json.loads(pipeline.diagnostics.summary_path.read_text(encoding="utf-8"))
+    assert result.success, result.errors
+    assert result.records_fetched == summary["records_fetched"] == result.observations_saved + 1
+    assert result.observations_saved == summary["observations_saved"] == temp_v2_db.count_table("observations")
 
 
 # ==============================================================================

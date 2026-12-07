@@ -224,6 +224,7 @@ class PipelineResult:
     search_news_count: int = 0
     quality_events: List[str] = field(default_factory=list)
     errors: List[str] = field(default_factory=list)
+    observations_saved: int = 0
 
 
 class MacroPipelineV2:
@@ -528,9 +529,7 @@ class MacroPipelineV2:
                 obs for obs in observation_list
                 if not (obs.period_end > today_iso and obs.revision_type != "FORECAST")
             ]
-            for evi in evidence_list:
-                self.db.save_evidence(evi, run_id=run_id)
-
+            saved_evidence = self.db.save_evidence_batch(evidence_list, run_id)
             saved_obs = self.db.save_observations(filtered_observations, run_id=run_id)
             dur = (time.perf_counter() - t0) * 1000.0
             self.diagnostics.record_step(
@@ -539,9 +538,9 @@ class MacroPipelineV2:
                 stage="END",
                 duration_ms=dur,
                 input_summary=f"evidence_count={len(evidence_list)}, observations_count={len(observation_list)}",
-                output_summary=f"saved_evidence={len(evidence_list)}, saved_observations={saved_obs}",
+                output_summary=f"saved_evidence={saved_evidence}, saved_observations={saved_obs}",
             )
-            return len(evidence_list), saved_obs
+            return saved_evidence, saved_obs
         except Exception as err:
             dur = (time.perf_counter() - t0) * 1000.0
             self.diagnostics.record_step(
@@ -850,6 +849,8 @@ class MacroPipelineV2:
     ) -> PipelineResult:
         """
         Uruchamia pełny, zintegrowany proces platformy danych v2.
+
+        force_refresh jest argumentem kompatybilności. Każdy przebieg pobiera dane.
         """
         run_id = f"UNAVAILABLE_{uuid.uuid4().hex[:12]}"
         summary = base_run_summary(run_id=run_id, offline_mode=self.offline_mode)
@@ -878,6 +879,7 @@ class MacroPipelineV2:
 
             # 1. Pobieranie danych oficjalnych
             evidence_list, observation_list, q_events, errors = self.fetch_official_data(run_id)
+            summary["records_fetched"] = len(observation_list)
             self.diagnostics.event(
                 logging.INFO,
                 f"Official data fetched: evidence={len(evidence_list)}, observations={len(observation_list)}",
@@ -893,6 +895,7 @@ class MacroPipelineV2:
 
             # 2. Zapis w bazie SQLite v2
             saved_evi, saved_obs = self.store_official_data(evidence_list, observation_list, run_id)
+            summary["observations_saved"] = saved_obs
             self.diagnostics.event(
                 logging.INFO,
                 f"Official data stored: evidence={saved_evi}, observations={saved_obs}",
@@ -989,6 +992,7 @@ class MacroPipelineV2:
                 offline_mode=self.offline_mode,
                 evidence_count=len(evidence_list),
                 observations_count=len(observation_list),
+                observations_saved=saved_obs,
                 search_news_count=len(search_news),
                 quality_events=q_events,
                 errors=errors,
@@ -1056,6 +1060,7 @@ class MacroPipelineV2:
                 quality_events=q_events,
                 evidence_count=len(evidence_list),
                 observations_count=len(observation_list),
+                observations_saved=saved_obs,
                 search_news_count=len(search_news),
                 errors=errors + [failure_reason],
             )

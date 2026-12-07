@@ -562,6 +562,12 @@ class EconomyEvaluator:
         "4 (firmy) i 5 (ocena i przyszłość) to listy bloków. Sekcja 3 zawiera listy credits, prices, employment. "
         "Blok ma type=claim i obiekt claim albo type=comparison i fact_ids z jednej porównywalnej serii. "
         "Pisz naturalną, samodzielną analizę po polsku, wyjaśnij mechanizmy, przesłanki i kontrargumenty. "
+        "Z porównywalnych okresów wyprowadź kierunek zmian i wskaż, gdzie między odczytami widać wzrost, spadek "
+        "lub stabilizację. Oddziel zmianę poziomu od przyspieszenia lub spowolnienia dynamiki. "
+        "Dla gospodarstw domowych podaj konkretną konsekwencję dla budżetu, kredytu lub pracy i wyjaśnij mechanizm. "
+        "Dla firm opisz konkretną konsekwencję dla popytu, kosztów, finansowania lub marż i wskaż, których firm dotyczy. "
+        "Każdy wniosek przedstaw raz w najwłaściwszej sekcji. Komentarz o metodzie podaj tylko wtedy, "
+        "gdy wpływa na porównanie albo wniosek. W podsumowaniu skup się na ocenie i scenariuszach. "
         "Oddziel współwystępowanie od identyfikacji przyczyn. Nie utożsamiaj różnych definicji ani okresów. "
         "Odczytów archiwalnych używaj tylko jako historii. Gdy dowody nie rozstrzygają, opisz ograniczenie. "
         "Każdy claim ma unikatowy claim_id oraz claim_type: FACT, DERIVED_FACT, INFERENCE, INTERPRETATION, "
@@ -746,10 +752,11 @@ class EconomyEvaluator:
       fact = registry[citation["observation_id"]]
       citation["indicator_name"] = fact.label
       citation["period"] = fact_first.published_period(fact)
-    sections["5"] = "\n\n".join(filter(None, (overview["verdict"], sections["5"].strip(), (
-        "Ocena obejmuje opublikowane odczyty za różne okresy. "
-        "Braki bieżących danych oraz odczyty archiwalne ograniczają porównania."
-    ))))
+    if not reasoning:
+      sections["5"] = "\n\n".join(filter(None, (overview["verdict"], sections["5"].strip(), (
+          "Ocena obejmuje opublikowane odczyty za różne okresy. "
+          "Braki bieżących danych oraz odczyty archiwalne ograniczają porównania."
+      ))))
     if warnings:
       message = f"Pominięto {len(warnings)} nieprawidłowych wyborów opcjonalnych bloków lub wniosków."
       sections["5"] += f"\n\nOstrzeżenie walidacji: {message}"

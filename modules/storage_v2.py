@@ -12,6 +12,7 @@ Zapewnia:
 """
 
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import os
@@ -52,6 +53,11 @@ DEFAULT_UNITS = [
     ("INDEX_POINTS", "Punkty indeksu", "pkt", "INDEX", 2),
     ("RATIO", "Wskaźnik", "ratio", "RATIO", 4),
 ]
+
+SERIES_METADATA_FIELDS = (
+    "bdl_var_id", "territory_name", "gus_dbw_zmienna", "gus_dbw_przekroj", "territory_id",
+    "dataset", "coicop", "classification", "eurostat_unit", "standard", "na_item", "measure_type",
+)
 
 DEFAULT_INDICATOR_CATALOG = [
     # Inflacja
@@ -302,48 +308,36 @@ class SQLiteV2Storage:
     # -------------------------------------------------------------------------
     def save_evidence(self, evidence: RawEvidence, run_id: Optional[str] = None) -> str:
         """Zapisuje dowód źródłowy w warstwie surowej source_evidence."""
-        r_id = run_id
-        if not r_id:
-            r_id = self.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
+        run_id = run_id or self.start_ingestion_run(provider="MANUAL", run_type="TRIGGERED")
+        self.save_evidence_batch([evidence], run_id)
+        return evidence.evidence_id
 
-        # Walidacja dozwolonego typu dokumentu
-        allowed_docs = {'API_RESPONSE', 'HTML_PAGE', 'PDF_BULLETIN', 'LEGACY_IMPORT', 'SEARCH_SNIPPET'}
-        doc_type = evidence.document_type if evidence.document_type in allowed_docs else "API_RESPONSE"
-
-        retrieved_at = evidence.retrieved_at_utc or datetime.now(timezone.utc).isoformat()
-
+    def save_evidence_batch(self, evidence_list: List[RawEvidence], run_id: str) -> int:
+        """Zwraca liczbę nowych wierszy dowodów, pomijając ponowny zapis tego samego ID."""
         conn = self.get_connection()
         try:
-            # Upewnienie się, że źródło istnieje w rejestrze (ochrona klucza obcego)
-            conn.execute("""
-                INSERT OR IGNORE INTO source_registry (
-                    source_id, name, institution, base_url, source_type, trust_tier, update_frequency, is_active
-                ) VALUES (?, ?, ?, ?, 'OFFICIAL_API', 'TIER_A', 'MONTHLY', 1);
-            """, (
-                evidence.source_id,
-                evidence.source_id,
-                evidence.source_id,
-                evidence.source_url or "https://stat.gov.pl"
-            ))
-
-            conn.execute("""
-                INSERT INTO source_evidence (
-                    evidence_id, run_id, source_id, source_url, document_type,
-                    content_hash, raw_payload_text, retrieved_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(evidence_id) DO NOTHING;
-            """, (
-                evidence.evidence_id,
-                r_id,
-                evidence.source_id,
-                evidence.source_url,
-                doc_type,
-                evidence.content_hash,
-                evidence.payload_text,
-                retrieved_at,
-            ))
-            conn.commit()
-            return evidence.evidence_id
+            with conn:
+                count = 0
+                allowed_docs = {"API_RESPONSE", "HTML_PAGE", "PDF_BULLETIN", "LEGACY_IMPORT", "SEARCH_SNIPPET"}
+                for evidence in evidence_list:
+                    doc_type = evidence.document_type if evidence.document_type in allowed_docs else "API_RESPONSE"
+                    conn.execute("""
+                        INSERT OR IGNORE INTO source_registry (
+                            source_id, name, institution, base_url, source_type, trust_tier, update_frequency, is_active
+                        ) VALUES (?, ?, ?, ?, 'OFFICIAL_API', 'TIER_A', 'MONTHLY', 1)
+                    """, (evidence.source_id, evidence.source_id, evidence.source_id,
+                          evidence.source_url or "https://stat.gov.pl"))
+                    inserted = conn.execute("""
+                        INSERT INTO source_evidence (
+                            evidence_id, run_id, source_id, source_url, document_type,
+                            content_hash, raw_payload_text, retrieved_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(evidence_id) DO NOTHING
+                    """, (evidence.evidence_id, run_id, evidence.source_id, evidence.source_url, doc_type,
+                          evidence.content_hash, evidence.payload_text,
+                          evidence.retrieved_at_utc or datetime.now(timezone.utc).isoformat()))
+                    count += inserted.rowcount
+                return count
         finally:
             conn.close()
 
@@ -351,91 +345,95 @@ class SQLiteV2Storage:
     # Observations (Strict Append-Only with Versioning)
     # -------------------------------------------------------------------------
     def save_observation(self, obs: MacroObservation, run_id: Optional[str] = None) -> str:
-        """
-        Zapisuje obserwację w tabeli observations (strictly append-only).
-        Automatycznie ustala version_number i supersedes_id dla tego samego okresu.
-        """
-        conn = self.get_connection()
-        try:
-            # Upewnienie się, że jednostka istnieje w katalogu
-            conn.execute("""
-                INSERT OR IGNORE INTO unit_catalog (unit_code, name_pl, symbol, unit_type, decimal_places)
-                VALUES (?, ?, ?, 'RATIO', 2);
-            """, (obs.unit_code, obs.unit_code, obs.unit_code))
+        """Zapisuje obserwację i zwraca jej identyfikator."""
+        self.save_observations([obs], run_id=run_id)
+        return obs.observation_id
 
-            # Upewnienie się, że wskaźnik istnieje w katalogu
-            conn.execute("""
-                INSERT OR IGNORE INTO indicator_catalog (
-                    indicator_code, name_pl, definition_pl, frequency, unit_code, target_macro_area, is_headline
-                ) VALUES (?, ?, ?, ?, ?, 'GENERAL', 0);
-            """, (
-                obs.indicator_code,
-                obs.indicator_code,
-                f"Wskaźnik {obs.indicator_code}",
-                obs.frequency or "MONTHLY",
-                obs.unit_code or "PCT"
-            ))
+    @staticmethod
+    def _insert_observation(conn, obs, run_id):
+        evidence = conn.execute(
+            "SELECT source_id, run_id FROM source_evidence WHERE evidence_id = ?", (obs.evidence_id,),
+        ).fetchone()
+        if run_id is not None and (evidence is None or evidence[1] != run_id):
+            raise ValueError("Dowód obserwacji nie należy do bieżącego przebiegu.")
+        value = Decimal(obs.value_decimal)
+        if not value.is_finite():
+            raise ValueError("Wartość obserwacji musi być skończona.")
 
-            # Sprawdzenie czy istnieje już wersja dla danego okresu
-            row = conn.execute("""
-                SELECT observation_id, version_number
-                FROM observations
-                WHERE indicator_code = ? AND country_code = ? AND period_start = ?
-                ORDER BY version_number DESC
-                LIMIT 1;
-            """, (obs.indicator_code, obs.country_code, obs.period_start)).fetchone()
+        conn.execute("""
+            INSERT OR IGNORE INTO unit_catalog (unit_code, name_pl, symbol, unit_type, decimal_places)
+            VALUES (?, ?, ?, 'RATIO', 2)
+        """, (obs.unit_code, obs.unit_code, obs.unit_code))
+        conn.execute("""
+            INSERT OR IGNORE INTO indicator_catalog (
+                indicator_code, name_pl, definition_pl, frequency, unit_code, target_macro_area, is_headline
+            ) VALUES (?, ?, ?, ?, ?, 'GENERAL', 0)
+        """, (obs.indicator_code, obs.indicator_code, f"Wskaźnik {obs.indicator_code}",
+              obs.frequency or "MONTHLY", obs.unit_code or "PCT"))
 
-            if row:
-                supersedes_id = row[0]
-                version_number = row[1] + 1
-                revision_type = obs.revision_type if obs.revision_type and obs.revision_type != "FINAL" else "REVISED"
-            else:
-                supersedes_id = None
-                version_number = 1
-                revision_type = obs.revision_type or "FINAL"
+        metadata = dict(obs.metadata or {})
+        if obs.publication_date is not None:
+            metadata["publication_date"] = obs.publication_date
+        previous = conn.execute("""
+            SELECT o.observation_id, o.version_number, o.value_decimal, o.metadata_json
+            FROM observations o
+            JOIN source_evidence se ON se.evidence_id = o.evidence_id
+            WHERE o.indicator_code = ? AND o.country_code = ? AND o.period_start = ? AND o.period_end = ?
+              AND o.unit_code = ? AND o.frequency = ? AND o.status = ? AND se.source_id = ?
+            ORDER BY o.version_number DESC, o.observed_at_utc DESC, o.observation_id DESC
+        """, (obs.indicator_code, obs.country_code, obs.period_start, obs.period_end,
+              obs.unit_code, obs.frequency, obs.status, evidence[0] if evidence else None))
 
-            obs_date = obs.observed_at_utc or datetime.now(timezone.utc).isoformat()
-            metadata = dict(obs.metadata or {})
-            if obs.publication_date is not None:
-                metadata["publication_date"] = obs.publication_date
-            meta_json = json.dumps(metadata) if metadata else None
+        version_number, supersedes_id = 1, None
+        revision_type = obs.revision_type or "FINAL"
+        for previous_id, previous_version, previous_value, previous_json in previous:
+            try:
+                previous_metadata = json.loads(previous_json or "{}")
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(previous_metadata, dict) or any(
+                previous_metadata.get(key) != metadata.get(key) for key in SERIES_METADATA_FIELDS
+            ):
+                continue
+            try:
+                previous_decimal = Decimal(previous_value)
+            except InvalidOperation:
+                continue
+            if not previous_decimal.is_finite():
+                continue
+            version_number = previous_version
+            if previous_decimal != value:
+                version_number += 1
+                supersedes_id = previous_id
+                if revision_type == "FINAL":
+                    revision_type = "REVISED"
+            break
+        previous.close()
 
-            conn.execute("""
-                INSERT INTO observations (
-                    observation_id, indicator_code, country_code, period_start, period_end,
-                    frequency, value_decimal, unit_code, revision_type, version_number,
-                    supersedes_id, evidence_id, status, metadata_json, observed_at_utc, validated_at_utc
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-                ON CONFLICT(observation_id) DO NOTHING;
-            """, (
-                obs.observation_id,
-                obs.indicator_code,
-                obs.country_code,
-                obs.period_start,
-                obs.period_end,
-                obs.frequency,
-                obs.value_decimal,
-                obs.unit_code,
-                revision_type,
-                version_number,
-                supersedes_id,
-                obs.evidence_id,
-                obs.status,
-                meta_json,
-                obs_date,
-            ))
-            conn.commit()
-            return obs.observation_id
-        finally:
-            conn.close()
+        inserted = conn.execute("""
+            INSERT INTO observations (
+                observation_id, indicator_code, country_code, period_start, period_end,
+                frequency, value_decimal, unit_code, revision_type, version_number,
+                supersedes_id, evidence_id, status, metadata_json, observed_at_utc, validated_at_utc
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+            ON CONFLICT(observation_id) DO NOTHING
+        """, (
+            obs.observation_id, obs.indicator_code, obs.country_code, obs.period_start, obs.period_end,
+            obs.frequency, obs.value_decimal, obs.unit_code, revision_type, version_number,
+            supersedes_id, obs.evidence_id, obs.status, json.dumps(metadata) if metadata else None,
+            obs.observed_at_utc or datetime.now(timezone.utc).isoformat(),
+        ))
+        return inserted.rowcount
 
     def save_observations(self, obs_list: List[MacroObservation], run_id: Optional[str] = None) -> int:
-        """Zapisuje listę obserwacji i zwraca liczbę pomyślnie zapisanych rekordów."""
-        count = 0
-        for obs in obs_list:
-            self.save_observation(obs, run_id=run_id)
-            count += 1
-        return count
+        """Zapisuje partię atomowo i zwraca liczbę nowych wierszy."""
+        conn = self.get_connection()
+        try:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                return sum(self._insert_observation(conn, obs, run_id) for obs in obs_list)
+        finally:
+            conn.close()
 
     # -------------------------------------------------------------------------
     # Observation Queries

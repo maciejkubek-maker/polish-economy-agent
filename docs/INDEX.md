@@ -6,7 +6,7 @@ Ten zestaw dokumentacji opisuje uzgodnione reguły współpracy oraz plan refakt
 1. [`../AGENTS.md`](../AGENTS.md) — obowiązujące reguły pracy i publikowania na `main`.
 2. [`PR_01_REVIEW.md`](PR_01_REVIEW.md) — historyczny przegląd i ostrzeżenia z czasu PR #1.
 3. [`DECISIONS.md`](DECISIONS.md) — uzgodnione decyzje i otwarte pytania.
-4. [`ARCHITECTURE.md`](ARCHITECTURE.md) — architektura docelowa.
+4. [`ARCHITECTURE.md`](ARCHITECTURE.md) — aktualna architektura i diagram MVP.
 5. [`DATA_CONTRACT.md`](DATA_CONTRACT.md) — projekt modelu danych i migracji.
 6. [`SOURCE_POLICY.md`](SOURCE_POLICY.md) — reguły API + Tavily.
 7. [`ROADMAP.md`](ROADMAP.md) — kolejność etapów.
@@ -29,4 +29,4 @@ Specyfikacje, dawny szablon zadania i raporty zachowują kontekst historyczny. O
 - Podatność XSS nadal istnieje w implementacji produkcyjnej PR #1: testy ją dokumentują, ale nie naprawiają.
 
 ## Rozróżnienia
-`AGENTS.md` to reguły; `DECISIONS.md` — wybory zatwierdzone i otwarte pytania; `ARCHITECTURE.md` oraz `DATA_CONTRACT.md` — projekty do potwierdzenia; `tasks/` — specyfikacje zadań. Nie traktuj projektowanych tabel ani API jako już wdrożonych.
+`AGENTS.md` zawiera reguły, `DECISIONS.md` opisuje wybory i otwarte pytania, a `ARCHITECTURE.md` pokazuje przepływ MVP. `DATA_CONTRACT.md` oraz `tasks/` przechowują projekty i specyfikacje etapów.

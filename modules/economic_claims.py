@@ -139,10 +139,12 @@ def render_narrative(claim, references):
     if claim["scenario_role"]:
         label += " bazowy" if claim["scenario_role"] == "BASELINE" else " alternatywny"
     parts = [f"**{label}.** {claim['text']} {references}".strip()]
-    parts.append(f"Niepewność {UNCERTAINTY_LABELS[claim['uncertainty']]} — {claim['reason_for_uncertainty']}")
+    uncertainty = f"**Niepewność {UNCERTAINTY_LABELS[claim['uncertainty']]}.** {claim['reason_for_uncertainty']}"
+    if claim["time_horizon"]:
+        uncertainty += f" **Horyzont.** {claim['time_horizon']}"
+    parts.append(uncertainty)
     for field, caption in (("assumptions", "Założenia"), ("verification_conditions", "Warunki weryfikacji")):
         if claim[field]:
-            parts.append(f"{caption} — " + " / ".join(claim[field]))
-    if claim["time_horizon"]:
-        parts.append(f"Horyzont — {claim['time_horizon']}")
-    return "  \n".join(parts)
+            items = "\n".join(f"- {item}" for item in claim[field])
+            parts.append(f"**{caption}**\n\n{items}")
+    return "\n\n".join(parts)

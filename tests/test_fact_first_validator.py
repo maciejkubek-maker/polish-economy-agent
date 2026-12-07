@@ -495,6 +495,8 @@ def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, 
     assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "base", "alt"]
     assert metadata["analysis_warnings"][0]["condition"] == "missing_conditional_metadata"
     assert "Scenariusz bazowy" in result.report_html and "Scenariusz alternatywny" in result.report_html
+    assert "<h3>Kredyty i Raty</h3>" in result.report_html
+    assert "<li>Sprawdź kolejne odczyty CPI i dynamikę wynagrodzeń.</li>" in result.report_html
 
 
 def test_live_acceptance_publishes_all_nine_facts_and_exact_bibliography(tmp_path, monkeypatch):

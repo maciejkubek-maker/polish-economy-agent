@@ -4,7 +4,7 @@
 **Obowiązuje dla:** całego repozytorium po dodaniu pliku do katalogu głównego.  
 
 ## Misja
-Zbudować wiarygodny, testowalny Polish Economy Agent: oficjalne API jako preferowane źródła danych liczbowych, Tavily/Web Search jako niezbędny drugi kanał dla aktualnych komunikatów, danych bez API i kontekstu; Gemini i GPT do ekstrakcji dokumentów oraz niezależnej interpretacji **zweryfikowanych** danych. SQLite pozostaje domyślną bazą na obecnym etapie.
+Zbudować wiarygodny, testowalny Polish Economy Agent. Oficjalne API dostarczają dane liczbowe, a Tavily/Web Search uzupełnia kontekst o aktualne komunikaty. GPT tworzy analizę LIVE na zweryfikowanych danych w kontrakcie Fact-First V6. SQLite pozostaje domyślną bazą. Gemini jest opcją rozwoju.
 
 ## Zasady bez wyjątków
 1. **Pracuj wyłącznie na lokalnej gałęzi `main`.** Zakazane jest tworzenie gałęzi, pull requestów, dodatkowych drzew roboczych, praca w stanie detached HEAD i wymuszony push. Po weryfikacji commituj na `main` i publikuj zwykłym `git push origin main`.
@@ -19,6 +19,8 @@ Zbudować wiarygodny, testowalny Polish Economy Agent: oficjalne API jako prefer
 10. **Raporty wyłącznie z danych dopuszczonych przez walidator.** Gdy dane się kłócą, oznacz konflikt, nie pozwalaj modelowi głosować lub zgadywać.
 11. **Zabezpiecz renderowanie HTML.** Untrusted Markdown/HTML/URLs z LLM i sieci muszą być escapowane/sanityzowane oraz objęte testami XSS.
 12. **Nie twierdź, że coś działa, jeśli tego nie uruchomiłeś.** Oddziel wyniki wykonanych testów od wniosków analizy statycznej.
+13. **Zachowaj samodzielną analizę GPT.** Zakazane jest zastępowanie narracji katalogiem gotowych zdań. Python odpowiada za fakty, wyliczenia, pochodzenie i walidację, a GPT za wnioskowanie, scenariusze i ich niepewność.
+14. **Tag wydania twórz po końcowym odbiorze.** Najpierw sprawdź tagi lokalne i zdalne. Zakazane jest nadpisywanie istniejących tagów.
 
 ## Przed rozpoczęciem zadania
 - Odczytaj: `AGENTS.md`, `docs/INDEX.md`, `docs/DECISIONS.md`, `docs/ROADMAP.md`, plik zadania.

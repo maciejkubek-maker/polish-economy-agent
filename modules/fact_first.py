@@ -778,12 +778,19 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
                     result.append(value)
         return "\n\n".join(result + narrative)
 
-    rendered = {
-        key: render_blocks(key, sections[key]) if key != "3" else "\n\n".join(
-            f"- **{label}:** {render_blocks(subsection, sections[key][subsection])}"
-            for subsection, label in SECTION_NAMES.items()
-        ) for key in ("1", "2", "3", "4", "5")
-    }
+    rendered = {}
+    for key in ("1", "2", "3", "4", "5"):
+        if key != "3":
+            rendered[key] = render_blocks(key, sections[key])
+            continue
+        subsections = []
+        for subsection, label in SECTION_NAMES.items():
+            contents = render_blocks(subsection, sections[key][subsection])
+            if version == REASONING_VERSION:
+                subsections.append(f"### {label}\n\n{contents}")
+            else:
+                subsections.append(f"- **{label}:** {contents}")
+        rendered[key] = "\n\n".join(subsections)
     if professional and history:
         rendered["1"] += "\n\n### Kontekst historyczny\n" + "\n".join(
             "- " + render_fact(fact, as_of=as_of, registry=registry, professional=True)

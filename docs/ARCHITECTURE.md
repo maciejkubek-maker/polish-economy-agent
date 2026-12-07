@@ -1,38 +1,33 @@
-# Architektura docelowa — projekt do zatwierdzenia
-
-## Cel
-Wiarygodne wskaźniki ekonomiczne + interpretacja wieloagentowa + kontekst aktualnych publikacji. Baza SQLite jest mała; rozwiązanie nie wymaga obecnie infrastruktury lakehouse.
+# Architektura MVP
 
 ```mermaid
 flowchart TD
-    A[Oficjalne API: GUS / Eurostat / inne dostępne] --> R[RAW: odpowiedź, URL, czas pobrania]
-    B[Tavily / Web Search: komunikaty, artykuły] --> R
-    R --> E[Parser lub Gemini/GPT do ekstrakcji dokumentów]
-    E --> N[NORMALIZED: wskaźnik, okres, liczba, jednostka]
-    N --> V{Walidacja deterministyczna + źródłowa}
-    V -->|verified| S[(SQLite: wersjonowane obserwacje)]
-    V -->|conflict / unknown| Q[Quarantine + review]
-    S --> L[Gemini / GPT: niezależne interpretacje]
-    B --> C[Kontekst jakościowy z przypisami]
-    C --> L
-    L --> P[Raport + źródła + daty + zastrzeżenia]
+    API["NBP · GUS · Eurostat"] --> PARSE["Konektory · normalizacja i walidacja"]
+    PARSE --> DB[("SQLite v2 · dowody i obserwacje z run_id")]
+    DB --> FACTS["Fact-First · zweryfikowane odczyty i obliczenia"]
+    TAV["Tavily"] --> CTX["Niezaufany kontekst jakościowy"]
+    FACTS --> GPT["Jedno wywołanie GPT · analiza V6"]
+    CTX --> GPT
+    GPT --> VALID{"Walidator V6"}
+    FACTS --> VALID
+    VALID -->|publikacja| HTML["HTML · fakty, narracja i źródła"]
+    VALID -->|błąd krytyczny| FAIL["FAILED · ślad diagnostyczny"]
+    SNAP["Lokalna migawka · zapisane fakty i odpowiedź GPT"] --> VALID
+    HTML --> ARCHIVE[("Archiwum raportów SQLite v2")]
 ```
 
-## Warstwy i obowiązki
-- **Acquisition:** klient oficjalnego API; klient Tavily/Web Search; rate limits, retry i log błędów. Nie sugerować, że każda instytucja posiada API dla każdej serii (np. stopa referencyjna NBP wymaga sprawdzenia właściwego źródła danych).
-- **RAW:** archiwum oryginalnej odpowiedzi, skrót/hash, metadane pobrania, URL i typ publikacji. Archiwizować zgodnie z uprawnieniami/licencją źródła; w razie ograniczeń tylko metadane i dozwolone fragmenty.
-- **Extraction:** deterministyczny parser dla API; LLM dla dokumentów i komunikatów. Wynik ekstrakcji to kandydat na obserwację, nie fakt.
-- **Normalization:** `indicator_code`, `country_code`, `frequency`, `period_start/end`, `value_decimal`, `unit_code`, `source_id`, opcjonalna `published_at`.
-- **Validation:** jednostki, zakresy, dublowanie, właściwa definicja, znana częstotliwość, zgodność źródeł, okres i rewizja.
-- **Persistence:** osobne tabele źródeł, definicji wskaźników, odczytów/rewizji, kandydatów z agentów, incydentów jakości i raportów.
-- **Interpretation:** LLM nie nadpisuje danych; dostaje zatwierdzone odczyty oraz **oddzielnie oznaczony** kontekst wyszukiwania. Zwraca wnioski z odwołaniami do identyfikatorów dowodów.
-- **Presentation:** HTML generowany bez wstrzykiwania treści niezaufanych. Każda liczba w raporcie ma źródło i okres; datę wygenerowania oddzielać od daty danych.
+## Dane i pochodzenie
 
-## Zachowania szczególne
-- Gdy API nie działa: zapisz błąd, korzystaj z ostatniego zatwierdzonego odczytu **z widoczną datą**, a nowe wyniki web oznacz jako kandydatów.
-- Gdy brak zgodności: status `CONFLICT`, zachowaj alternatywne odczyty, nie generuj jednoznacznego twierdzenia.
-- Gdy dany wskaźnik jest spóźniony: nie mieszaj czasu pobrania z okresem statystycznym; specyficzna polityka świeżości dla wskaźnika.
-- Gdy model nie działa: raport oparty na danych może nadal pokazać sekcje faktograficzne bez wymyślonej interpretacji.
+Konektory przypisują kod wskaźnika, kraj, częstotliwość, okres, jednostkę, status i identyfikator dowodu. Dowód zawiera URL, źródło, czas pobrania i skrót odpowiedzi. SQLite dopisuje dowody i obserwacje powiązane z bieżącym `run_id`. Odczyty z innych przebiegów nie uzupełniają braków LIVE.
 
-## Zakres iteracji
-Najpierw bezpieczeństwo, potem model danych, migracja, pozyskiwanie API oraz Tavily, walidacja, analiza i prezentacja. Wdrażaj każdą warstwę jako osobne zadanie na `main`.
+Magazyn porównuje `Decimal` w obrębie źródła, definicji, kraju, jednostki, częstotliwości, statusu i pełnego okresu. Definicję identyfikuje kod katalogu oraz istotne wymiary serii dostarczone przez konektor. Powtórzenie zachowuje wersję i nowy dowód. Zmiana wartości w tej samej serii zwiększa wersję i wskazuje poprzedni rekord. Powtórna próba zapisu tego samego ID nie zwiększa licznika wstawionych wierszy. Istniejące rekordy są chronione przez triggery append-only.
+
+## Synteza i publikacja
+
+GPT otrzymuje aktualne odczyty oraz do dwunastu okresów na wskaźnik z tego samego przebiegu, deterministyczne obliczenia i oznaczony kontekst prasowy Tavily. Analiza V6 jest własną narracją GPT. Każde twierdzenie podaje typ, podstawę i źródła, a tam, gdzie jest to wymagane, także założenia, niepewność, horyzont i warunki weryfikacji. Python odtwarza wartości i przypisy z rejestru, sprawdza porównania ustrukturyzowane i zachowuje oba scenariusze, jeśli przechodzą walidację.
+
+Błąd integralności blokuje raport. Błędne opcjonalne twierdzenie można pominąć z ostrzeżeniem. Raport z niekompletną analizą lub błędem komponentu może zostać opublikowany ze statusem `PARTIAL`. Ucieczka znaków i kontrola schematów URL chronią wyświetlany HTML. Walidator nie rozstrzyga zasadności przyczynowej swobodnego tekstu. [Bramki jakości](QUALITY_GATES.md)
+
+## Ścieżki offline i dalszy zakres
+
+Tryb demo wykorzystuje lokalne dane testowe i generator deterministyczny. Odtworzenie migawki uruchamia walidator na zapisanych wejściach i oryginalnym kandydacie, bez modelu i bazy aplikacji. Gemini jest rozważany do ekstrakcji lub dodatkowej interpretacji w przyszłości. Cache oraz przyrostowe pobieranie pozostają poza MVP. [Decyzje](DECISIONS.md) · [Przykładowy raport](MVP_SAMPLE_REPORT.md)
