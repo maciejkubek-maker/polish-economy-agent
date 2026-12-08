@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableLambda
 
 import config
 from modules import fact_first as ff
+from modules import economic_claims
 from modules import evaluator as evaluator_module
 from modules.connectors.base import MacroObservation, RawEvidence
 from modules.diagnostics import PipelineDiagnostics
@@ -307,6 +308,53 @@ def test_run_d9bcfc79848d_accepts_only_grounded_calendar_references(claim_id, se
             assert [(w["claim_id"], w["section"], w["field"], w["reason"]) for w in warnings] == [
                 (claim_id, section, "text", "number_outside_calendar_period"),
             ]
+
+
+@pytest.mark.parametrize(("expression", "valid"), [
+    ("Od 2 do 8 grudnia 2026", True),
+    ("Od 2–8 grudnia 2026", True),
+    ("Od 2 grudnia 2026 do 8 grudnia 2026", True),
+    ("Od 8 do 2 grudnia 2026", False),
+    ("Od 9 do 8 grudnia 2026", False),
+    ("Od 2 do 7 grudnia 2026", False),
+    ("Od 31 listopada do 8 grudnia 2026", False),
+    ("Od 2 do 8 grudnia 2026 kurs wyniósł 42", False),
+])
+def test_v6_daily_range_requires_grounded_ordered_endpoints(expression, valid):
+    base = observations("EUR")[0]
+    rows = [{**base, "observation_id": f"EUR_{day}", "period_start": f"2026-12-{day}",
+             "period_end": f"2026-12-{day}", "source_url": base["source_url"].replace("2026-10-30", f"2026-12-{day}")}
+            for day in ("02", "08")]
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=date(2026, 12, 8))
+    claim = economic_claim(text=f"{expression}.", supporting_fact_ids=list(registry),
+                           supporting_source_ids=["SRC_NBP"])
+    error = economic_claims.claim_error(claim, registry, {}, set())
+    assert error == (None if valid else {
+        "condition": "invalid_narrative", "field": "text", "reason": "number_outside_calendar_period",
+    })
+
+
+@pytest.mark.parametrize(("case", "field"), [
+    ("valid", None),
+    ("duplicate", "supporting_fact_ids"),
+    ("unknown", "supporting_fact_ids"),
+    ("non_string", "supporting_fact_ids"),
+    ("wrong_source", "supporting_source_ids"),
+])
+def test_v6_many_supporting_facts_still_require_valid_ids_and_sources(case, field):
+    base = observations("EUR")[0]
+    rows = [{**base, "observation_id": f"EUR_{day:02}", "period_start": f"2026-12-{day:02}",
+             "period_end": f"2026-12-{day:02}",
+             "source_url": base["source_url"].replace("2026-10-30", f"2026-12-{day:02}")}
+            for day in range(1, 15)]
+    registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=date(2026, 12, 14))
+    ids = list(registry)
+    if case in {"duplicate", "unknown", "non_string"}:
+        ids[-1] = {"duplicate": ids[0], "unknown": "UNKNOWN", "non_string": []}[case]
+    claim = economic_claim(supporting_fact_ids=ids,
+                           supporting_source_ids=["SRC_EUROSTAT"] if case == "wrong_source" else ["SRC_NBP"])
+    error = economic_claims.claim_error(claim, registry, {}, set())
+    assert (error["field"] if error else None) == field
 
 
 def test_v6_keeps_distinct_eurostat_datasets_out_of_the_same_series():

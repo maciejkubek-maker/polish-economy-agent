@@ -36,13 +36,18 @@ _CALENDAR_PERIOD = re.compile(
     rf"\b(?:{_MONTH}|(?:IV|III|II|I|[1-4])\.? +(?:kwartał(?:u|em)?|kwartale|kw\.))"
     r" +[12][0-9]{3}\b", re.IGNORECASE,
 )
-_DAILY_PERIOD = re.compile(
-    rf"\b(0?[1-9]|[12][0-9]|3[01]) +(grudnia|stycznia|lutego|marca|kwietnia|maja|czerwca|"
-    r"lipca|sierpnia|września|października|listopada) +([12][0-9]{3})\b", re.IGNORECASE,
-)
 _MONTH_GENITIVE = (
     "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
     "lipca", "sierpnia", "września", "października", "listopada", "grudnia",
+)
+_DAY = r"0?[1-9]|[12][0-9]|3[01]"
+_MONTH_DAY = "|".join(_MONTH_GENITIVE)
+_YEAR = r"[12][0-9]{3}"
+_DAILY_PERIOD = re.compile(rf"\b({_DAY}) +({_MONTH_DAY}) +({_YEAR})\b", re.IGNORECASE)
+_DAILY_RANGE = re.compile(
+    rf"\b(?P<start_day>{_DAY})(?: +(?P<start_month>{_MONTH_DAY})(?: +(?P<start_year>{_YEAR}))?)?"
+    rf"(?: +do +| *[-–—] *)(?P<end_day>{_DAY}) +(?P<end_month>{_MONTH_DAY}) +(?P<end_year>{_YEAR})\b",
+    re.IGNORECASE,
 )
 _YEAR_START = re.compile(r"\bpoczątku +([12][0-9]{3})\b", re.IGNORECASE)
 _HORIZON_DURATION = re.compile(
@@ -63,12 +68,23 @@ def _plain_error(value, *, horizon=False, supporting=()):
     # Mask recognized periods only for validation. The claim retains the original text.
     remaining = value
     if supporting:
-        days = {(fact.period_start.day, _MONTH_GENITIVE[fact.period_start.month - 1], fact.period_start.year)
+        days = {(fact.period_start.year, fact.period_start.month, fact.period_start.day)
                 for fact in supporting if fact.frequency == "DAILY" and fact.period_start == fact.period_end}
         year_starts = {fact.period_start.year for fact in supporting
                        if fact.frequency == "MONTHLY" and fact.period_start.month == 1}
+        def day(year, month, number):
+            return int(year), _MONTH_GENITIVE.index(month.lower()) + 1, int(number)
+
+        def mask_range(match):
+            start = day(match["start_year"] or match["end_year"],
+                        match["start_month"] or match["end_month"], match["start_day"])
+            end = day(match["end_year"], match["end_month"], match["end_day"])
+            # Keep a numeric token when a range fails so its parts cannot pass independently.
+            return " " if start <= end and start in days and end in days else "0"
+
+        remaining = _DAILY_RANGE.sub(mask_range, remaining)
         remaining = _DAILY_PERIOD.sub(
-            lambda match: " " if (int(match[1]), match[2].lower(), int(match[3])) in days else match[0],
+            lambda match: " " if day(match[3], match[2], match[1]) in days else match[0],
             remaining,
         )
         remaining = _YEAR_START.sub(lambda match: " " if int(match[1]) in year_starts else match[0], remaining)
@@ -81,7 +97,7 @@ def _plain_error(value, *, horizon=False, supporting=()):
 
 
 def _list_of(value, check):
-    return isinstance(value, list) and len(value) <= 12 and all(check(item) for item in value)
+    return isinstance(value, list) and all(check(item) for item in value)
 
 
 def claim_identifier(claim):
@@ -107,7 +123,7 @@ def claim_error(claim, registry, derived, seen):
     ids, sources = claim["supporting_fact_ids"], claim["supporting_source_ids"]
     if not _list_of(ids, lambda item: isinstance(item, str) and item in facts) or len(set(ids)) != len(ids):
         return rejection("known_fact_ids", "supporting_fact_ids", "invalid_unknown_or_duplicate_fact_ids")
-    expected_sources = set().union(*(sources_for(facts[item], registry) for item in ids))
+    expected_sources = {source for item in ids for source in sources_for(facts[item], registry)}
     if (not _list_of(sources, lambda item: isinstance(item, str) and item in expected_sources)
             or len(sources) != len(expected_sources) or set(sources) != expected_sources):
         return rejection("matching_source_ids", "supporting_source_ids", "source_ids_do_not_match_fact_provenance")
