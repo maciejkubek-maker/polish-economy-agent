@@ -1,10 +1,16 @@
 # ROADMAP — etapowa refaktoryzacja Polish Economy Agent
 
-## Kandydat MVP
+## Kandydat MVP (v0.3.1)
 
 - Aktualny etap obejmuje oficjalne konektory, dowody śledzone przez SQLite v2, Tavily, raport LIVE Fact-First V6 i odtwarzanie offline. GPT tworzy własną analizę, a kontrola faktów pozostaje deterministyczna.
-- Odbiór wymaga pełnej regresji offline, odtworzenia `RUN_12bc7794a868` jako `COMPLETE` z oboma scenariuszami i zerem ostrzeżeń oraz weryfikacji integralności baz. Numer i tag wydania wymagają końcowego odbioru. [Bramki jakości](QUALITY_GATES.md)
+- Odbiór wymaga pełnej regresji offline, kompletnego odtworzenia zapisanego kandydata V6 z oboma scenariuszami i zerem ostrzeżeń oraz weryfikacji integralności baz. Numer i tag wydania wymagają końcowego odbioru. [Bramki jakości](QUALITY_GATES.md)
 - Cache, pobieranie przyrostowe, szerszy katalog wskaźników i ewentualna integracja Gemini wymagają osobnego zakresu.
+
+## Kierunek rozwoju — v0.4.0 (`PROPOSED`)
+
+- **Warunkowy walidator LLM:** pomocniczy etap walidacji uruchamiany warunkowo dopiero wtedy, gdy deterministyczny walidator kontraktu odrzuci lub oflaguje wariant językowy (np. alternatywny zapis zakresu dat dziennych w polszczyźnie, jak w LIVE `RUN_439e0036c720`) albo gdy wymagana jest ocena spójności semantycznej swobodnej narracji z cytowanymi faktami.
+- **Zasady nienaruszalne dla v0.4.0:** warunkowy walidator LLM nie może zastępować deterministycznej kontroli liczb, jednostek, okresów, identyfikatorów faktów ani pochodzenia źródeł, nie może dopisywać własnych odczytów ani modyfikować faktów z rejestru Pythona, a jego włączenie wymaga osobnej akceptacji budżetu płatnych wywołań API.
+- **Dalszy zakres po MVP:** cache i pobieranie przyrostowe, rozszerzenie katalogu wskaźników oraz ewentualna integracja Gemini jako dodatkowego modelu ekstrakcji lub oceny wtórnej.
 
 ## Archiwalny punkt wyjścia z 2026-11-02
 - PR #1 `refactor/01-safety-baseline`: otwarty Draft, 43 testy zgłoszone przez Codexa jako PASSED. Nie jest naprawą XSS.
