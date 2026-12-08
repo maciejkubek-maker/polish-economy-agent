@@ -394,12 +394,16 @@ def _change(older, newer):
     with localcontext() as context:
         context.prec = 100
         delta = newer.value_decimal - older.value_decimal
+        relative = (100 * delta / older.value_decimal).quantize(Decimal("0.01")) if (
+            newer.unit_code in ("EUR_PLN", "USD_PLN") and older.value_decimal > 0
+        ) else None
     return {
         "from_fact_id": older.fact_id, "to_fact_id": newer.fact_id,
         "direction": "UP" if delta > 0 else "DOWN" if delta < 0 else "UNCHANGED",
         "difference": str(abs(delta) if delta == 0 else delta),
         "unit_code": "PP" if newer.unit_code == "PCT" else newer.unit_code,
         "consecutive_calendar_periods": _comparable(older, newer),
+        **({"relative_change_pct": str(relative)} if relative is not None else {}),
     }
 
 
@@ -410,6 +414,7 @@ def comparable_series(registry):
         "latest_fact_id": facts[-1].fact_id,
         "historical_fact_ids": [fact.fact_id for fact in facts[:-1] if fact.period_end < facts[-1].period_start],
         "changes": [change for older, newer in zip(facts, facts[1:]) if (change := _change(older, newer))],
+        "period_change": _change(facts[0], facts[-1]) if len(facts) > 2 else None,
     } for facts in _series_groups(registry.values())]
 
 
@@ -708,14 +713,38 @@ def _render_series(facts, *, as_of, registry):
         symbol = SYMBOLS[fact.unit_code]
         freshness = ReportIndicatorPolicy.fact_freshness(fact, as_of, registry)
         points.append(f"{value}{'' if symbol == '%' else ' '}{symbol} ({published_period(fact)}{freshness}) {_references((fact,))}")
-    delta = _change(facts[0], facts[-1])
-    summary = ""
-    if delta["unit_code"] == "PP":
-        value = Decimal(delta["difference"])
-        direction = {"UP": "wzrost", "DOWN": "spadek", "UNCHANGED": "bez zmian"}[delta["direction"]]
-        magnitude = format(abs(value), "f").replace(".", ",")
-        summary = f". Między skrajnymi odczytami {direction}" + (f" o {magnitude} p.p." if value else "")
-    return f"{facts[0].label} — " + ", ".join(points) + summary + ("" if summary.endswith(".") else ".")
+    readings = f"{facts[0].label} — " + ", ".join(points) + "."
+    latest = changes[-1]
+    period = _change(facts[0], facts[-1])
+
+    def describe(change, subject, unit):
+        delta = Decimal(change["difference"])
+        if not delta:
+            return f"{subject} się nie zmienił."
+        direction = "wzrósł" if delta > 0 else "spadł"
+        magnitude = format(abs(delta), "f").replace(".", ",")
+        relative = change.get("relative_change_pct")
+        percent = f" ({format(abs(Decimal(relative)), 'f').replace('.', ',')}%)" if relative else ""
+        return f"{subject} {direction} o {magnitude} {unit}{percent}".rstrip(".") + "."
+
+    if latest["unit_code"] == "PP":
+        if all(change["direction"] == "UNCHANGED" for change in changes):
+            return f"{readings} Odczyt się nie zmienił."
+        result = [readings, describe(latest, "Ostatni odczyt", "p.p.")]
+        if len(facts) > 2:
+            delta = format(Decimal(period["difference"]), "+f").replace(".", ",")
+            result.append(f"Różnica od pierwszego do ostatniego odczytu wyniosła {delta} p.p.")
+        return " ".join(result)
+    if "relative_change_pct" in latest:
+        result = [readings, describe(latest, "Od poprzedniego notowania kurs", "zł")]
+        if len(facts) > 2:
+            result.append(describe(period, "Od pierwszego pokazanego notowania kurs", "zł"))
+        if period["direction"] != "UNCHANGED":
+            movement = "umocnił się" if period["direction"] == "DOWN" else "osłabił się"
+            currency = "euro" if latest["unit_code"] == "EUR_PLN" else "dolara"
+            result.append(f"W tym okresie złoty {movement} wobec {currency}.")
+        return " ".join(result)
+    return readings
 
 
 def report_overview(registry, requirements, *, as_of, verified_at):
@@ -746,6 +775,21 @@ def report_overview(registry, requirements, *, as_of, verified_at):
                        "Ostatni odczyt PKB wskazuje na stabilizację produkcji względem poprzedniego roku")
             verdict += f" {_references((fact,))}. Ocena kierunku zmian zależy od porównania kolejnych okresów."
         previous = next((item for item in registry.values() if _comparable(item, fact)), None)
+        if scope == "5" and previous is not None:
+            level = "wzrost" if fact.value_decimal > 0 else "spadek" if fact.value_decimal < 0 else "stagnacja"
+            if fact.value_decimal == previous.value_decimal:
+                title = f"Polska gospodarka: {level} PKB r/r w tym samym tempie" if level != "stagnacja" else title
+            elif fact.value_decimal == 0:
+                title = f"Polska gospodarka: od {'wzrostu' if previous.value_decimal > 0 else 'spadku'} do stagnacji PKB r/r"
+            elif previous.value_decimal * fact.value_decimal <= 0:
+                previous_level = "stagnacji" if not previous.value_decimal else (
+                    "spadku" if previous.value_decimal < 0 else "wzroście"
+                )
+                title = f"Polska gospodarka: {level} PKB r/r po {previous_level}"
+            else:
+                pace = "szybszy" if abs(fact.value_decimal) > abs(previous.value_decimal) else "wolniejszy"
+                title = f"Polska gospodarka: {pace} {level} PKB r/r"
+            verdict = f"{title}. {_references((previous, fact))}"
         if previous is not None and not is_rate:
             maximum = max(abs(item.value_decimal) for item in (previous, fact)) or Decimal(1)
             charts.append({
@@ -773,6 +817,14 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
     accepted_claims = []
     history = {}
     coverage = {}
+    assessment_types = {"INFERENCE", "INTERPRETATION"}
+    outlook_claims = [block["claim"] for block in sections["5"] if block["type"] == "claim"]
+    opening_assessment = None
+    if version == REASONING_VERSION and any(claim["claim_type"] == "SCENARIO" for claim in outlook_claims):
+        if not any(claim["claim_type"] in assessment_types for claim in outlook_claims):
+            opening_assessment = next((block["claim"] for block in sections["1"]
+                                       if block["type"] == "claim"
+                                       and block["claim"]["claim_type"] in assessment_types), None)
 
     def evidence_text(facts):
         sentences = []
@@ -781,7 +833,7 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             if ids - rendered_ids:
                 sentences.append(_render_series(series, as_of=as_of, registry=registry))
                 rendered_ids.update(ids)
-        return " ".join(sentences)
+        return "\n\n".join(sentences)
 
     def render_reasoning_blocks(key, blocks):
         result = []
@@ -814,12 +866,21 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
                 ids = block["fact_ids"] if kind == "comparison" else [block["fact_id"]]
                 explicit.extend(all_facts[item] for item in ids)
         remaining = explicit + anchors
+        if key == "5":
+            # Place the current assessment ahead of the conditional outlook.
+            prose.sort(key=lambda item: item[0]["claim_type"] not in assessment_types)
+            if opening_assessment:
+                supporting = [all_facts[item] for item in opening_assessment["supporting_fact_ids"]]
+                result.append(economic_claims.render_narrative(opening_assessment, _references(supporting)))
         for claim, supporting in prose:
             keys = {_series_key(fact) for fact in supporting}
             related = [fact for fact in remaining if _series_key(fact) in keys]
             remaining = [fact for fact in remaining if _series_key(fact) not in keys]
-            evidence = evidence_text(supporting + related)
-            result.append(economic_claims.render_narrative(claim, _references(supporting), evidence))
+            fresh_evidence = all(fact.fact_id not in rendered_ids for fact in supporting)
+            if claim is not opening_assessment:
+                references = "" if fresh_evidence and claim["claim_type"] in assessment_types else _references(supporting)
+                result.append(economic_claims.render_narrative(claim, references))
+            result.append(evidence_text(supporting + related))
         result.append(evidence_text(remaining))
         if missing_indicators:
             result.append("Brak aktualnego odczytu: " + ", ".join(CATALOG[code][0] for code in missing_indicators) + ".")
@@ -836,6 +897,11 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             "claim_ids": [claim["claim_id"] for claim in claims],
             "scenario_roles": sorted({claim["scenario_role"] for claim in claims if claim["claim_type"] == "SCENARIO"}),
         }
+        if area == "outlook":
+            assessment = next((claim for claim in claims if claim["claim_type"] in assessment_types),
+                              opening_assessment)
+            coverage[area]["assessment_claim_id"] = assessment["claim_id"] if assessment else None
+            coverage[area]["has_analysis"] = bool(assessment)
         return "\n\n".join(filter(None, result))
 
     def render(item):
@@ -920,17 +986,39 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
         if status == "INCOMPLETE":
             rendered["5"] += "\n\nAnaliza niekompletna. Model nie wybrał żadnego z dopuszczonych wniosków."
     if version == REASONING_VERSION:
-        has_interpretation = any(claim["claim_type"] in ("INFERENCE", "INTERPRETATION") for claim in accepted_claims)
-        roles = {claim["scenario_role"] for claim in accepted_claims if claim["claim_type"] == "SCENARIO"}
+        outlook = coverage["outlook"]
+        roles = outlook["scenario_roles"]
         missing = []
-        if not has_interpretation:
-            missing.append("interpretacji lub wniosku")
+        if not outlook["has_analysis"]:
+            missing.append("syntetycznej oceny przed scenariuszami")
         if "BASELINE" not in roles:
             missing.append("scenariusza bazowego")
         if "ALTERNATIVE" not in roles:
             missing.append("scenariusza alternatywnego")
+        area_labels = {"trends": "trendów", "risks": "ryzyk", "credits": "kredytów",
+                       "prices": "cen", "employment": "rynku pracy", "firms": "firm"}
+        for area, label in area_labels.items():
+            if coverage[area]["data_available"] and not coverage[area]["has_analysis"]:
+                missing.append(f"analizy {label} na podstawie dostępnych danych")
+        fx_coverage = {}
+        for series in _series_groups(registry.values()):
+            latest = series[-1]
+            if latest.unit_code not in ("EUR_PLN", "USD_PLN") or not _recent(latest, as_of, registry):
+                continue
+            comparable = {item.fact_id for item in series[:-1]
+                          if not _comparison_failure(item, latest, consecutive=False)}
+            if comparable:
+                fx_coverage[latest.indicator_code] = any(
+                    claim["claim_type"] in assessment_types
+                    and latest.fact_id in claim["supporting_fact_ids"]
+                    and comparable.intersection(claim["supporting_fact_ids"]) for claim in accepted_claims
+                )
+        coverage["firms"]["fx_comparisons"] = fx_coverage
+        if not all(fx_coverage.values()):
+            missing.append("interpretacji dostępnych porównań walutowych")
         if analysis_metadata is not None:
             analysis_metadata.update(analysis_status="INCOMPLETE" if missing else "COMPLETE",
+                                     fact_integrity_status="VALIDATED_WITH_OMISSIONS" if warnings else "VALIDATED",
                                      economic_claims=accepted_claims, analysis_coverage=coverage)
         if missing:
             rendered["5"] += "\n\nAnaliza niekompletna. W raporcie brakuje " + ", ".join(missing) + "."

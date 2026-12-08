@@ -19,7 +19,6 @@ LABELS = dict(zip(CLAIM_TYPES, (
     "Fakt", "Fakt pochodny", "Wniosek", "Interpretacja", "Założenie",
     "Hipoteza", "Scenariusz", "Prognoza", "Ograniczenie",
 )))
-UNCERTAINTY_LABELS = dict(zip(UNCERTAINTIES, ("niską", "umiarkowaną", "wysoką")))
 
 
 def sources_for(fact, registry):
@@ -37,6 +36,15 @@ _CALENDAR_PERIOD = re.compile(
     rf"\b(?:{_MONTH}|(?:IV|III|II|I|[1-4])\.? +(?:kwartał(?:u|em)?|kwartale|kw\.))"
     r" +[12][0-9]{3}\b", re.IGNORECASE,
 )
+_DAILY_PERIOD = re.compile(
+    rf"\b(0?[1-9]|[12][0-9]|3[01]) +(grudnia|stycznia|lutego|marca|kwietnia|maja|czerwca|"
+    r"lipca|sierpnia|września|października|listopada) +([12][0-9]{3})\b", re.IGNORECASE,
+)
+_MONTH_GENITIVE = (
+    "stycznia", "lutego", "marca", "kwietnia", "maja", "czerwca",
+    "lipca", "sierpnia", "września", "października", "listopada", "grudnia",
+)
+_YEAR_START = re.compile(r"\bpoczątku +([12][0-9]{3})\b", re.IGNORECASE)
 _HORIZON_DURATION = re.compile(
     r"\b[1-9][0-9]{0,2} +(?:dni|tydzień|tygodnie|tygodni|miesiąc|miesiące|miesięcy|"
     r"kwartał|kwartały|kwartałów|rok|lata|lat)\b", re.IGNORECASE,
@@ -45,7 +53,7 @@ _FORBIDDEN_MARKUP = re.compile(r"[<>\[\]*`]|https?://", re.IGNORECASE)
 _PERCENTAGE = re.compile(r"[%‰‱]|\b(?:procent(?:a|ach|ami|em|om|ów|y)?\b|proc\.)", re.IGNORECASE)
 
 
-def _plain_error(value, *, horizon=False):
+def _plain_error(value, *, horizon=False, supporting=()):
     if not isinstance(value, str) or not 0 < len(value) <= 1200 or value != value.strip() or not value.isprintable():
         return "invalid_plain_text"
     if _FORBIDDEN_MARKUP.search(value):
@@ -53,7 +61,18 @@ def _plain_error(value, *, horizon=False):
     if _PERCENTAGE.search(value):
         return "percentage_expression"
     # Mask recognized periods only for validation. The claim retains the original text.
-    remaining = _CALENDAR_PERIOD.sub(" ", value)
+    remaining = value
+    if supporting:
+        days = {(fact.period_start.day, _MONTH_GENITIVE[fact.period_start.month - 1], fact.period_start.year)
+                for fact in supporting if fact.frequency == "DAILY" and fact.period_start == fact.period_end}
+        year_starts = {fact.period_start.year for fact in supporting
+                       if fact.frequency == "MONTHLY" and fact.period_start.month == 1}
+        remaining = _DAILY_PERIOD.sub(
+            lambda match: " " if (int(match[1]), match[2].lower(), int(match[3])) in days else match[0],
+            remaining,
+        )
+        remaining = _YEAR_START.sub(lambda match: " " if int(match[1]) in year_starts else match[0], remaining)
+    remaining = _CALENDAR_PERIOD.sub(" ", remaining)
     if horizon:
         remaining = _HORIZON_DURATION.sub(" ", remaining)
     if any(char.isnumeric() for char in remaining):
@@ -110,7 +129,7 @@ def claim_error(claim, registry, derived, seen):
         return None
     if not ids and kind != "LIMITATION":
         return rejection("missing_evidence", "supporting_fact_ids", "requires_verified_fact")
-    if error := _plain_error(text):
+    if error := _plain_error(text, supporting=[registry[item] for item in ids if item in registry]):
         return rejection("invalid_narrative", "text", error)
     for field, entries in (("assumptions", assumptions), ("verification_conditions", checks)):
         if not isinstance(entries, list) or len(entries) > 12:
@@ -134,7 +153,7 @@ def claim_error(claim, registry, derived, seen):
     return None
 
 
-def render_narrative(claim, references, evidence=""):
+def render_narrative(claim, references):
     kind = claim["claim_type"]
     conditional = kind in ("HYPOTHESIS", "SCENARIO", "FORECAST")
     prefix = ""
@@ -142,11 +161,11 @@ def render_narrative(claim, references, evidence=""):
         label = LABELS[kind]
         if claim["scenario_role"]:
             label += " bazowy" if claim["scenario_role"] == "BASELINE" else " alternatywny"
-        prefix = f"**{label}.** "
-    parts = [" ".join(filter(None, (prefix + claim["text"], references, evidence)))]
+        if not re.match(rf"{re.escape(label)}\b", claim["text"], re.IGNORECASE):
+            prefix = f"**{label}.** "
+    parts = [" ".join(filter(None, (prefix + claim["text"], references)))]
     if conditional:
-        level = UNCERTAINTY_LABELS[claim["uncertainty"]]
-        parts.append(f"Ocena ma {level} niepewność. {claim['reason_for_uncertainty']}")
+        parts.append(f"**Co ogranicza ocenę?** {claim['reason_for_uncertainty']}")
     if claim["time_horizon"]:
         parts.append(f"**Horyzont.** {claim['time_horizon']}")
     for field, caption in (("assumptions", "Założenia"), ("verification_conditions", "Warunki weryfikacji")):

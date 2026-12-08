@@ -153,7 +153,8 @@ def test_v6_calendar_periods_preserve_run_12bc7794a868_verification_conditions()
     ), observations("CPI"))
     warnings, metadata = [], {}
     rendered = replay_snapshot({**data, "version": ff.REASONING_VERSION}, warnings=warnings, analysis_metadata=metadata)
-    assert warnings == [] and metadata["analysis_status"] == "COMPLETE"
+    assert warnings == [] and metadata["fact_integrity_status"] == "VALIDATED"
+    assert metadata["analysis_status"] == "INCOMPLETE"  # Scenarios outside the outlook do not cover it.
     assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "c13", "c14"]
     assert "Odczyt z października 2026" in rendered["1"]
     assert all(condition in rendered["1"] for condition in baseline + alternative)
@@ -189,7 +190,7 @@ def test_v6_calendar_fails_closed_and_diagnoses_exact_field(field, payload, reas
         assert warning["item_index"] == 0
     assert payload not in rendered["1"]
     assert "3 miesiące" in rendered["1"]
-    assert "W raporcie brakuje scenariusza alternatywnego." in rendered["5"]
+    assert "scenariusza alternatywnego" in rendered["5"]
 
 
 def test_v6_rejects_noncomparable_series_and_requires_all_derived_sources():
@@ -213,9 +214,9 @@ def test_v6_rejects_noncomparable_series_and_requires_all_derived_sources():
 
 
 @pytest.mark.parametrize(("new_value", "direction", "delta", "phrase"), [
-    ("3.5", "UP", "0.3", "wzrost o 0,3 p.p."),
-    ("3.0", "DOWN", "-0.2", "spadek o 0,2 p.p."),
-    ("3.2", "UNCHANGED", "0.0", "bez zmian"),
+    ("3.5", "UP", "0.3", "wzrósł o 0,3 p.p."),
+    ("3.0", "DOWN", "-0.2", "spadł o 0,2 p.p."),
+    ("3.2", "UNCHANGED", "0.0", "się nie zmienił"),
 ])
 def test_v6_compacts_cpi_dynamics_alongside_inference(new_value, direction, delta, phrase):
     rows = observations("CPI", "CPI_PREVIOUS", "HICP", "GDP", "GDP_YOY", "LFS")
@@ -257,6 +258,55 @@ def test_v6_distinguishes_gaps_and_different_gus_methodologies():
     registry = ff.build_fact_registry(rows, ff.build_fact_citations(rows), run_id=RUN, as_of=AS_OF)
     assert len(ff.comparable_series(registry)) == 2
     assert all(not item["changes"] for item in ff.comparable_series(registry))
+
+
+@pytest.mark.parametrize(("claim_id", "section", "text", "period", "unverified"), [
+    ("c5", "2",
+     "Stabilizacja bezrobocia Eurostatu w ostatnich miesiącach nie usuwa ryzyka dla zatrudnienia: jego stopa wzrosła względem początku 2026. Nie wiadomo jednak, czy oznacza to mniej ofert pracy, ponieważ rejestr nie zawiera danych o wakatach ani zatrudnieniu.",
+     "początku 2026", "początku 2025"),
+    ("c10", "4",
+     "Od grudniowego szczytu widocznego w podanych odczytach kursy EUR/PLN i USD/PLN spadły do 8 grudnia 2026. Dla importerów płacących w euro lub dolarach oznacza to niższy koszt waluty potrzebnej na niezmienioną fakturę, co może wspierać marżę; dla eksporterów otrzymujących te waluty działa odwrotnie. Kilka dziennych notowań nie przesądza o trwałym trendzie ani o faktycznych marżach firm.",
+     "8 grudnia 2026", "9 grudnia 2026"),
+])
+def test_run_d9bcfc79848d_accepts_only_grounded_calendar_references(claim_id, section, text, period, unverified):
+    as_of = date(2026, 12, 8)
+    if claim_id == "c5":
+        latest = {**observations("LFS")[0], "value_decimal": "3.6"}
+        rows = [latest, {**latest, "observation_id": "LFS_JAN", "value_decimal": "3.0",
+                        "period_start": "2026-01-01", "period_end": "2026-01-31"}]
+    else:
+        rows = []
+        for key, old, new in (("EUR", "4.4490", "4.4382"), ("USD", "4.1175", "4.0913")):
+            row = observations(key)[0]
+            for day, value in (("04", old), ("08", new)):
+                date_text = f"2026-12-{day}"
+                rows.append({**row, "observation_id": f"{key}_{day}", "value_decimal": value,
+                             "period_start": date_text, "period_end": date_text,
+                             "source_url": row["source_url"].replace("2026-10-30", date_text)})
+    claim = economic_claim(
+        claim_id=claim_id, claim_type="INFERENCE" if claim_id == "c10" else "INTERPRETATION",
+        supporting_fact_ids=[row["observation_id"] for row in rows],
+        supporting_source_ids=[rows[0]["source_id"]], text=text,
+    )
+    candidate = json.loads(reasoning_candidate())
+    candidate["sections"][section] = [{"type": "claim", "claim": claim}]
+    data = {**snapshot("", rows), "version": ff.REASONING_VERSION, "as_of": as_of.isoformat()}
+    for narrative in (text, text.replace(period, unverified), text + " Odczyt wyniósł 42."):
+        claim["text"] = narrative
+        warnings = []
+        rendered = replay_snapshot({**data, "candidate": json.dumps(candidate)}, warnings=warnings)
+        if narrative == text:
+            assert warnings == []
+            assert text in rendered[section]
+            if claim_id == "c10":
+                assert "0,0108 zł (0,24%)" in rendered[section]
+                assert "0,0262 zł (0,64%)" in rendered[section]
+                assert "złoty umocnił się wobec euro" in rendered[section]
+                assert "złoty umocnił się wobec dolara" in rendered[section]
+        else:
+            assert [(w["claim_id"], w["section"], w["field"], w["reason"]) for w in warnings] == [
+                (claim_id, section, "text", "number_outside_calendar_period"),
+            ]
 
 
 def test_v6_keeps_distinct_eurostat_datasets_out_of_the_same_series():
@@ -563,7 +613,8 @@ def test_v6_production_path_uses_one_call_and_archives_claim_metadata(tmp_path, 
     assert len(calls) == 1
     published = storage.get_latest_report("PL")
     metadata = json.loads(published["model_metadata_json"])
-    assert metadata["analysis_status"] == "COMPLETE"
+    assert metadata["analysis_status"] == "INCOMPLETE"
+    assert metadata["fact_integrity_status"] == ("VALIDATED_WITH_OMISSIONS" if with_warning else "VALIDATED")
     assert [claim["claim_id"] for claim in metadata["economic_claims"]] == ["prices", "base", "alt"]
     assert [warning["condition"] for warning in metadata["analysis_warnings"]] == (
         ["missing_conditional_metadata"] if with_warning else []

@@ -672,6 +672,7 @@ class MacroPipelineV2:
             "gpt_attempted": generation_diagnostics.get("gpt_attempted", False),
             "fallback_reason": generation_diagnostics.get("fallback_reason"),
             "analysis_status": generation_diagnostics.get("analysis_status"),
+            "fact_integrity_status": generation_diagnostics.get("fact_integrity_status"),
             "analysis_warnings": generation_diagnostics.get("analysis_warnings", []),
             "search_context": (
                 "OFFLINE_DEMO_FIXTURES"
@@ -950,6 +951,7 @@ class MacroPipelineV2:
                 "gpt_attempted": generation_diagnostics.get("gpt_attempted", False),
                 "fallback_reason": generation_diagnostics.get("fallback_reason"),
                 "analysis_status": generation_diagnostics.get("analysis_status"),
+                "fact_integrity_status": generation_diagnostics.get("fact_integrity_status"),
                 "analysis_warnings": generation_diagnostics.get("analysis_warnings", []),
                 "analysis_coverage": generation_diagnostics.get("analysis_coverage", {}),
                 "report_id": report_id,
