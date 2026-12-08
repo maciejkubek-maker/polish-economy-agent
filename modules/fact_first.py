@@ -818,13 +818,34 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
     history = {}
     coverage = {}
     assessment_types = {"INFERENCE", "INTERPRETATION"}
-    outlook_claims = [block["claim"] for block in sections["5"] if block["type"] == "claim"]
-    opening_assessment = None
-    if version == REASONING_VERSION and any(claim["claim_type"] == "SCENARIO" for claim in outlook_claims):
-        if not any(claim["claim_type"] in assessment_types for claim in outlook_claims):
-            opening_assessment = next((block["claim"] for block in sections["1"]
-                                       if block["type"] == "claim"
-                                       and block["claim"]["claim_type"] in assessment_types), None)
+    analysis_types = assessment_types | {"HYPOTHESIS", "FORECAST"}
+    current_facts = {}
+    if version == REASONING_VERSION:
+        current_facts = {item: fact for item, fact in registry.items() if _recent(fact, as_of, registry)}
+    domains = {}
+    for item, fact in current_facts.items():
+        code = fact.indicator_code
+        if code in REFERENCES and fact.source_id == "SRC_NBP":
+            domains[item] = "credits"
+        elif code in {"PL_CPI_YOY", "PL_CPI_MOM", "PL_HICP_YOY"}:
+            domains[item] = "prices"
+        elif ((code in {"PL_UNEMPLOYMENT_REGISTERED_RATE", "PL_UNEMPLOYMENT_REGISTERED_COUNT"}
+               and fact.source_id.startswith("SRC_GUS"))
+              or (code == "PL_UNEMPLOYMENT_LFS_RATE" and fact.source_id == "SRC_EUROSTAT")):
+            domains[item] = "employment"
+        elif CATALOG[code][2] == "ECONOMIC_GROWTH":
+            domains[item] = "gdp"
+        elif code in {"PL_FX_EUR_PLN", "PL_FX_USD_PLN"}:
+            domains[item] = "fx"
+    section_domains = {
+        "credits": {"credits"}, "prices": {"prices"}, "employment": {"employment"},
+        "4": {"gdp", "credits", "prices", "fx"},
+    }
+    firm_assessments = []
+
+    def observation_ids(claim):
+        return {observation for item in claim["supporting_fact_ids"]
+                for observation in all_facts[item].input_ids or (item,)}
 
     def evidence_text(facts):
         sentences = []
@@ -865,43 +886,48 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
             else:
                 ids = block["fact_ids"] if kind == "comparison" else [block["fact_id"]]
                 explicit.extend(all_facts[item] for item in ids)
-        remaining = explicit + anchors
+        if key in section_domains:
+            eligible = {item for item, domain in domains.items() if domain in section_domains[key]}
+        elif key == "5":
+            eligible = domains.keys()
+        else:
+            eligible = current_facts.keys()
+        interpreted = any(claim["claim_type"] in analysis_types and observation_ids(claim) & eligible
+                          for claim in claims)
+        assessment = None
         if key == "5":
-            # Place the current assessment ahead of the conditional outlook.
-            prose.sort(key=lambda item: item[0]["claim_type"] not in assessment_types)
-            if opening_assessment:
-                supporting = [all_facts[item] for item in opening_assessment["supporting_fact_ids"]]
-                result.append(economic_claims.render_narrative(opening_assessment, _references(supporting)))
+            required_domains = min(2, len(set(domains.values())))
+            assessment = next((claim for claim, _ in prose if claim["claim_type"] in assessment_types
+                               and required_domains
+                               and len({domains[item] for item in observation_ids(claim) & domains.keys()})
+                               >= required_domains), None)
+            if assessment:
+                prose.sort(key=lambda item: item[0] is not assessment)
+            interpreted = bool(assessment)
+        if key == "4":
+            firm_assessments.extend(observation_ids(claim) for claim in claims
+                                    if claim["claim_type"] in assessment_types)
+        remaining = explicit + anchors
         for claim, supporting in prose:
             keys = {_series_key(fact) for fact in supporting}
             related = [fact for fact in remaining if _series_key(fact) in keys]
             remaining = [fact for fact in remaining if _series_key(fact) not in keys]
             fresh_evidence = all(fact.fact_id not in rendered_ids for fact in supporting)
-            if claim is not opening_assessment:
-                references = "" if fresh_evidence and claim["claim_type"] in assessment_types else _references(supporting)
-                result.append(economic_claims.render_narrative(claim, references))
+            references = "" if fresh_evidence and claim["claim_type"] in assessment_types else _references(supporting)
+            result.append(economic_claims.render_narrative(claim, references))
             result.append(evidence_text(supporting + related))
         result.append(evidence_text(remaining))
         if missing_indicators:
             result.append("Brak aktualnego odczytu: " + ", ".join(CATALOG[code][0] for code in missing_indicators) + ".")
         accepted_claims.extend(claims)
         area = {"1": "trends", "2": "risks", "4": "firms", "5": "outlook"}.get(key, key)
-        # With no designated anchors, any current data can inform this area.
-        available = any(_recent(fact, as_of, registry) for fact in (
-            anchors if key in requirements else registry.values()
-        ))
-        interpreted = any(claim["claim_type"] in ("INFERENCE", "INTERPRETATION", "HYPOTHESIS", "FORECAST")
-                          for claim in claims)
         coverage[area] = {
-            "data_available": available, "has_analysis": interpreted, "missing_indicators": missing_indicators,
+            "data_available": bool(eligible), "has_analysis": interpreted, "missing_indicators": missing_indicators,
             "claim_ids": [claim["claim_id"] for claim in claims],
             "scenario_roles": sorted({claim["scenario_role"] for claim in claims if claim["claim_type"] == "SCENARIO"}),
         }
         if area == "outlook":
-            assessment = next((claim for claim in claims if claim["claim_type"] in assessment_types),
-                              opening_assessment)
             coverage[area]["assessment_claim_id"] = assessment["claim_id"] if assessment else None
-            coverage[area]["has_analysis"] = bool(assessment)
         return "\n\n".join(filter(None, result))
 
     def render(item):
@@ -1000,18 +1026,23 @@ def validate_and_render(candidate, registry, derived, requirements, *, as_of, ex
         for area, label in area_labels.items():
             if coverage[area]["data_available"] and not coverage[area]["has_analysis"]:
                 missing.append(f"analizy {label} na podstawie dostępnych danych")
+        latest_fx = {}
+        for item, domain in domains.items():
+            if domain == "fx":
+                fact = registry[item]
+                code = fact.indicator_code
+                latest_fx[code] = max(latest_fx.get(code, fact.period_end), fact.period_end)
         fx_coverage = {}
         for series in _series_groups(registry.values()):
             latest = series[-1]
-            if latest.unit_code not in ("EUR_PLN", "USD_PLN") or not _recent(latest, as_of, registry):
+            code = latest.indicator_code
+            if latest.fact_id not in current_facts or latest.period_end != latest_fx.get(code):
                 continue
             comparable = {item.fact_id for item in series[:-1]
                           if not _comparison_failure(item, latest, consecutive=False)}
             if comparable:
-                fx_coverage[latest.indicator_code] = any(
-                    claim["claim_type"] in assessment_types
-                    and latest.fact_id in claim["supporting_fact_ids"]
-                    and comparable.intersection(claim["supporting_fact_ids"]) for claim in accepted_claims
+                fx_coverage[code] = fx_coverage.get(code, False) or any(
+                    latest.fact_id in ids and comparable.intersection(ids) for ids in firm_assessments
                 )
         coverage["firms"]["fx_comparisons"] = fx_coverage
         if not all(fx_coverage.values()):

@@ -1,4 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 720" width="100%" height="100%">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 750" width="1080" height="750" role="img" aria-labelledby="architecture-title architecture-desc">
+  <title id="architecture-title">Architektura Polish Economy Agent</title>
+  <desc id="architecture-desc">Przepływ od oficjalnych API przez SQLite i Fact-First V6 do raportu HTML, z osobnymi ścieżkami demo i replay.</desc>
   <defs>
     <style>
       .bg { fill: #F4F7FB; }
@@ -35,139 +37,87 @@
     </marker>
   </defs>
 
-  <!-- Background Canvas -->
-  <rect width="1080" height="720" rx="16" fill="#F4F7FB" stroke="#D9E2EC" stroke-width="1.5"/>
+  <rect width="1080" height="750" rx="16" fill="#F4F7FB" stroke="#D9E2EC" stroke-width="1.5"/>
+  <text x="40" y="46" class="title">Polish Economy Agent — architektura i przepływ danych</text>
+  <text x="40" y="70" class="subtitle">Fact-First V6 · LIVE, demo OFFLINE i odtwarzanie migawek</text>
 
-  <!-- Title & Subtitle -->
-  <g transform="translate(48, 44)">
-    <text x="0" y="0" class="title">Polish Economy Agent — Przepływ Danych i Architektura Systemu</text>
-    <text x="0" y="24" class="subtitle">Rozdzielenie trybu live (synteza GPT z walidacją → akceptacja / FAILED) oraz niezależnego trybu offline</text>
+  <g class="arrow" marker-end="url(#arrowhead)">
+    <path d="M 538 164 V 188"/>
+    <path d="M 538 250 V 274"/>
+    <path d="M 538 336 V 360"/>
+    <path d="M 538 422 V 446"/>
+    <path d="M 538 508 V 532"/>
+    <path d="M 538 610 V 656"/>
+    <path d="M 270 219 H 310"/>
+    <path d="M 310 305 H 155 V 366"/>
+    <path d="M 155 428 V 685 H 310"/>
+    <path d="M 805 570 H 765"/>
+    <path d="M 765 685 H 805"/>
+  </g>
+  <path d="M 805 477 H 765" class="arrow-dashed" marker-end="url(#arrowhead-orange)"/>
+
+  <g class="shadow" transform="translate(310 102)">
+    <rect width="455" height="62" class="box-accent"/>
+    <text x="18" y="25" class="header-text">Oficjalne źródła · NBP, GUS i Eurostat</text>
+    <text x="18" y="45" class="body-text">Stopy i kursy · CPI i bezrobocie · PKB, HICP i BAEL</text>
+  </g>
+  <g class="shadow" transform="translate(310 188)">
+    <rect width="455" height="62" class="box"/>
+    <text x="18" y="25" class="header-text">Konektory i walidacja obserwacji</text>
+    <text x="18" y="45" class="body-text">Normalizacja definicji, okresów i jednostek oraz zapis dowodów</text>
+  </g>
+  <g class="shadow" transform="translate(310 274)">
+    <rect width="455" height="62" class="box-db"/>
+    <text x="18" y="25" class="header-text">SQLite v2 · dowody i obserwacje</text>
+    <text x="18" y="45" class="mono-text">run_id · historia wersji · poprzednik rewizji</text>
+  </g>
+  <g class="shadow" transform="translate(310 360)">
+    <rect width="455" height="62" class="box"/>
+    <text x="18" y="25" class="header-text">Rejestr faktów i porównania</text>
+    <text x="18" y="45" class="body-text">Aktualne odczyty, porównywalna historia i wyliczenia Decimal</text>
+  </g>
+  <g class="shadow" transform="translate(310 446)">
+    <rect width="455" height="62" class="box-accent"/>
+    <text x="18" y="25" class="header-text">LIVE · synteza GPT V6</text>
+    <text x="18" y="45" class="body-text">Jedno wywołanie · twierdzenia, dowody i scenariusze</text>
+  </g>
+  <g class="shadow" transform="translate(310 532)">
+    <rect width="455" height="78" class="box-accent"/>
+    <text x="18" y="24" class="header-text">Walidator V6</text>
+    <text x="18" y="44" class="body-text">Integralność faktów i źródeł · osobna ocena pokrycia analizy</text>
+    <text x="18" y="63" class="body-text" style="fill:#991B1B">FAILED przy błędzie krytycznym · zapis diagnostyki</text>
+  </g>
+  <text x="550" y="640" class="body-text">Akceptacja raportu LIVE</text>
+  <g class="shadow" transform="translate(310 656)">
+    <rect width="455" height="62" class="box"/>
+    <text x="18" y="25" class="header-text">Raport HTML · Flask</text>
+    <text x="18" y="45" class="body-text">COMPLETED · PARTIAL przy niepełnej analizie lub błędzie komponentu</text>
   </g>
 
-  <!-- ==================== LAYER 1: DATA SOURCES ==================== -->
-  <!-- Official Sources Box -->
-  <g class="shadow" transform="translate(48, 100)">
-    <rect width="660" height="105" class="box" />
-    <rect x="16" y="14" width="112" height="18" class="badge-official" />
-    <text x="24" y="27" class="badge-official-text">OFICJALNE ŹRÓDŁA</text>
-    <text x="136" y="28" class="header-text">Krajowe i Europejskie Instytucje Statystyczne</text>
-
-    <!-- Source Items -->
-    <rect x="20" y="44" width="195" height="46" rx="6" fill="#F8FAFC" stroke="#E2E8F0" />
-    <text x="32" y="62" class="header-text" style="font-size:12px;">GUS (BDL / DBW API)</text>
-    <text x="32" y="78" class="mono-text">CPI r/r, bezrobocie rej.</text>
-
-    <rect x="230" y="44" width="195" height="46" rx="6" fill="#F8FAFC" stroke="#E2E8F0" />
-    <text x="242" y="62" class="header-text" style="font-size:12px;">NBP (Web API &amp; XML)</text>
-    <text x="242" y="78" class="mono-text">Stopy RPP, kursy EUR/USD</text>
-
-    <rect x="440" y="44" width="200" height="46" rx="6" fill="#F8FAFC" stroke="#E2E8F0" />
-    <text x="452" y="62" class="header-text" style="font-size:12px;">Eurostat (Dissemination)</text>
-    <text x="452" y="78" class="mono-text">Realny PKB, HICP, LFS</text>
+  <g class="shadow" transform="translate(40 188)">
+    <rect width="230" height="62" class="box"/>
+    <text x="16" y="25" class="header-text">OFFLINE · dane testowe</text>
+    <text x="16" y="45" class="body-text">Lokalne odpowiedzi źródeł</text>
   </g>
-
-  <!-- News / Context Source (Tavily) -->
-  <g class="shadow" transform="translate(740, 100)">
-    <rect width="292" height="105" class="box-context" />
-    <rect x="16" y="14" width="124" height="18" class="badge-context" />
-    <text x="22" y="27" class="badge-context-text">KONTEKST MEDIALNY</text>
-    <text x="20" y="55" class="header-text">Tavily Search API</text>
-    <text x="20" y="72" class="body-text">Tylko tło rynkowe i nastroje.</text>
-    <text x="20" y="88" class="body-text" style="font-weight:600; fill:#B45309;">Zakaz wprowadzania liczb!</text>
+  <g class="shadow" transform="translate(40 366)">
+    <rect width="230" height="62" class="box"/>
+    <text x="16" y="25" class="header-text">Generator deterministyczny</text>
+    <text x="16" y="45" class="body-text">Raport demo bez GPT</text>
   </g>
-
-  <!-- Flow Arrows: Sources -> Pipeline -->
-  <path d="M 378 205 L 378 240" class="arrow" marker-end="url(#arrowhead)" />
-  <path d="M 886 205 L 886 430 L 685 430" class="arrow-dashed" marker-end="url(#arrowhead-orange)" />
-
-  <!-- ==================== LAYER 2: INGESTION & DATA VALIDATION ==================== -->
-  <g class="shadow" transform="translate(48, 245)">
-    <rect width="660" height="90" class="box-accent" />
-    <text x="24" y="26" class="header-text">Konektory Źródłowe i Weryfikacja Danych (Ingestion Pipeline)</text>
-    <text x="24" y="46" class="body-text">1. Pobieranie wieloźródłowe z odpornością na awarie (ponawianie prób, limity czasu, obsługa offline)</text>
-    <text x="24" y="63" class="body-text">2. Walidacja typów: Decimal, daty graniczne (odrzucenie dat z przyszłości), kody jednostek (PCT, PLN)</text>
-    <text x="24" y="80" class="body-text">3. Rejestracja audytowa dowodów: URL, status HTTP, SHA-256 surowej odpowiedzi, czas UTC</text>
+  <g class="shadow" transform="translate(805 446)">
+    <rect width="235" height="62" class="box-context"/>
+    <text x="16" y="25" class="header-text">Tavily Search</text>
+    <text x="16" y="45" class="body-text">Niezaufany kontekst jakościowy GPT</text>
   </g>
-
-  <!-- Flow Arrow: Ingestion -> SQLite v2 -->
-  <path d="M 378 335 L 378 370" class="arrow" marker-end="url(#arrowhead)" />
-
-  <!-- ==================== LAYER 3: STORAGE (SQLITE V2) ==================== -->
-  <g class="shadow" transform="translate(48, 375)">
-    <rect width="660" height="105" class="box-db" />
-    <text x="24" y="26" class="header-text" style="fill:#142B49;">Magazyn SQLite v2 (Strictly Append-Only Data Platform)</text>
-    
-    <rect x="20" y="42" width="195" height="50" rx="6" fill="#FFFFFF" stroke="#CBD5E1" />
-    <text x="30" y="58" class="header-text" style="font-size:11px;">source_evidence</text>
-    <text x="30" y="74" class="mono-text">run_id, hash, payload</text>
-
-    <rect x="230" y="42" width="195" height="50" rx="6" fill="#FFFFFF" stroke="#CBD5E1" />
-    <text x="240" y="58" class="header-text" style="font-size:11px;">observations</text>
-    <text x="240" y="74" class="mono-text">trg_prevent_update/del</text>
-
-    <rect x="440" y="42" width="200" height="50" rx="6" fill="#FFFFFF" stroke="#CBD5E1" />
-    <text x="450" y="58" class="header-text" style="font-size:11px;">quality_events &amp; reports</text>
-    <text x="450" y="74" class="mono-text">audyt anomalii, snapshot</text>
+  <g class="shadow" transform="translate(805 532)">
+    <rect width="235" height="78" class="box"/>
+    <text x="16" y="24" class="header-text">Replay bez GPT</text>
+    <text x="16" y="44" class="body-text">Migawka i oryginalny kandydat</text>
+    <text x="16" y="63" class="body-text">Opcjonalny osobny podgląd HTML</text>
   </g>
-
-  <!-- Flow Arrows: SQLite -> Evaluation & Policy -->
-  <path d="M 195 480 L 195 520" class="arrow" marker-end="url(#arrowhead)" />
-  <path d="M 525 480 L 525 520" class="arrow" marker-end="url(#arrowhead)" />
-
-  <!-- ==================== LAYER 4: REPORT POLICY & DUAL ENGINES ==================== -->
-  <!-- Left Box: Deterministic Offline Generator -->
-  <g class="shadow" transform="translate(48, 520)">
-    <rect width="295" height="105" class="box" />
-    <rect x="14" y="12" width="100" height="18" rx="4" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1" />
-    <text x="22" y="25" style="font-family: -apple-system, sans-serif; font-size:10px; font-weight:700; fill:#475569;">TRYB OFFLINE</text>
-    <text x="124" y="26" class="header-text">Silnik Deterministyczny</text>
-    <text x="14" y="46" class="mono-text">_build_deterministic_v2_report</text>
-    <text x="14" y="64" class="body-text">• Niezależny generator bez wywołań LLM</text>
-    <text x="14" y="80" class="body-text">• Regułowy montaż wyłącznie ze zweryfikowanych</text>
-    <text x="14" y="94" class="body-text">  obserwacji i rejestru cytowań</text>
+  <g class="shadow" transform="translate(805 656)">
+    <rect width="235" height="62" class="box-db"/>
+    <text x="16" y="25" class="header-text">Archiwum audytowe</text>
+    <text x="16" y="45" class="body-text">Raporty SQLite · logi · migawki</text>
   </g>
-
-  <!-- Right Box: Live LLM Synthesis -->
-  <g class="shadow" transform="translate(365, 520)">
-    <rect width="320" height="105" class="box-accent" />
-    <rect x="14" y="12" width="86" height="18" rx="4" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1" />
-    <text x="22" y="25" style="font-family: -apple-system, sans-serif; font-size:10px; font-weight:700; fill:#1D4ED8;">TRYB LIVE</text>
-    <text x="110" y="26" class="header-text">Synteza GPT (OpenAI)</text>
-    <text x="14" y="46" class="mono-text">ReportIndicatorPolicy (PR #10)</text>
-    <text x="14" y="64" class="body-text">• Cykle: PKB &lt;=210d, CPI &lt;=105d, NBP lag=0d</text>
-    <text x="14" y="80" class="body-text">• Wymóg merytorycznej interpretacji makro</text>
-    <text x="14" y="94" class="body-text">• Bezpośrednie przekazanie do walidatora</text>
-  </g>
-
-  <!-- Flow: Live GPT -> Validator -->
-  <path d="M 685 572 L 720 572" class="arrow" marker-end="url(#arrowhead)" />
-
-  <!-- Flow: Offline Generator -> Presentation -->
-  <path d="M 195 625 L 195 675 L 860 675 L 860 645" class="arrow" marker-end="url(#arrowhead)" />
-  <text x="460" y="670" style="font-family: -apple-system, sans-serif; font-size:11px; font-weight:600; fill:#475569;">Ścieżka offline: bezpośredni zapis report.html</text>
-
-  <!-- ==================== LAYER 5: VALIDATOR & RESULTS ==================== -->
-  <g class="shadow" transform="translate(725, 475)">
-    <rect width="305" height="170" class="box-accent" />
-    <rect x="16" y="14" width="138" height="18" rx="4" fill="#FEF2F2" stroke="#EF4444" stroke-width="1" />
-    <text x="22" y="27" style="font-family: -apple-system, sans-serif; font-size:10px; font-weight:700; fill:#B91C1C;">WALIDATOR FACT-CHECK</text>
-    <text x="160" y="28" class="header-text" style="font-size:12px;">EconomyEvaluator V2</text>
-    
-    <text x="16" y="52" class="body-text">• Weryfikacja każdego przypisu [N] w rejestrze</text>
-    <text x="16" y="68" class="body-text">• Zgodność wartości, jednostek i kontekstu domen</text>
-    <text x="16" y="84" class="body-text">• Zakaz liczb z niezweryfikowanego Tavily</text>
-
-    <!-- Success Outcome -->
-    <rect x="12" y="98" width="135" height="60" rx="6" fill="#ECFDF5" stroke="#10B981" stroke-width="1" />
-    <text x="18" y="114" style="font-family: -apple-system, sans-serif; font-size:10px; font-weight:700; fill:#065F46;">AKCEPTACJA</text>
-    <text x="18" y="130" class="body-text" style="font-size:10.5px; fill:#065F46;">Zapis w reports</text>
-    <text x="18" y="146" class="body-text" style="font-size:10.5px; fill:#065F46;">&amp; Flask report.html</text>
-
-    <!-- Failure Outcome -->
-    <rect x="155" y="98" width="138" height="60" rx="6" fill="#FEF2F2" stroke="#EF4444" stroke-width="1" />
-    <text x="161" y="114" style="font-family: -apple-system, sans-serif; font-size:10px; font-weight:700; fill:#991B1B;">BŁĄD / ODRZUCENIE</text>
-    <text x="161" y="130" class="body-text" style="font-size:10px; font-weight:600; fill:#991B1B;">Status FAILED</text>
-    <text x="161" y="146" class="body-text" style="font-size:10px; fill:#991B1B;">Brak raportu zastępczego</text>
-  </g>
-
 </svg>

@@ -1,20 +1,6 @@
 # Architektura MVP
 
-```mermaid
-flowchart TD
-    API["NBP · GUS · Eurostat"] --> PARSE["Konektory · normalizacja i walidacja"]
-    PARSE --> DB[("SQLite v2 · dowody i obserwacje z run_id")]
-    DB --> FACTS["Fact-First · zweryfikowane odczyty i obliczenia"]
-    TAV["Tavily"] --> CTX["Niezaufany kontekst jakościowy"]
-    FACTS --> GPT["Jedno wywołanie GPT · analiza V6"]
-    CTX --> GPT
-    GPT --> VALID{"Walidator V6"}
-    FACTS --> VALID
-    VALID -->|publikacja| HTML["HTML · fakty, narracja i źródła"]
-    VALID -->|błąd krytyczny| FAIL["FAILED · ślad diagnostyczny"]
-    SNAP["Lokalna migawka · zapisane fakty i odpowiedź GPT"] --> VALID
-    HTML --> ARCHIVE[("Archiwum raportów SQLite v2")]
-```
+![Przepływ od oficjalnych API do raportu HTML, ścieżki offline i archiwum](images/architecture.svg)
 
 ## Dane i pochodzenie
 
@@ -28,14 +14,18 @@ GPT otrzymuje aktualne odczyty oraz do dwunastu okresów na wskaźnik z tego sam
 
 Błąd integralności blokuje raport. Błędne opcjonalne twierdzenie można pominąć z ostrzeżeniem. Raport z niekompletną analizą lub błędem komponentu może zostać opublikowany ze statusem `PARTIAL`. Ucieczka znaków i kontrola schematów URL chronią wyświetlany HTML. Walidator nie rozstrzyga zasadności przyczynowej swobodnego tekstu. [Bramki jakości](QUALITY_GATES.md)
 
-Raport łączy narrację GPT z porównywalnymi odczytami i różnicami obliczonymi w Pythonie. Typ, niepewność, uzasadnienie oraz powiązania z faktami i źródłami pozostają w metadanych SQLite i lokalnej migawce. Hipotezy, scenariusze i prognozy pokazują niepewność, założenia, horyzont i warunki weryfikacji także w HTML. Diagnostyka pokrycia wskazuje dostępność bieżących danych i obecność analizy w siedmiu obszarach. Te wskaźniki nie są oceną jakości narracji.
+Raport łączy narrację GPT z porównywalnymi odczytami i różnicami obliczonymi w Pythonie. Typ, niepewność, uzasadnienie oraz powiązania z faktami i źródłami pozostają w metadanych SQLite i lokalnej migawce. HTML pokazuje powód niepewności, założenia, horyzont i warunki weryfikacji hipotez, scenariuszy i prognoz.
+
+Diagnostyka raportuje integralność faktów i pokrycie analizy osobno. Dostępność danych oraz pokrycie opierają się na tym samym zbiorze aktualnych obserwacji właściwych dla obszaru. Fakty pochodne wnoszą dowody swoich obserwacji wejściowych. Dla kredytów wymagany jest odczyt stopy referencyjnej NBP, dla cen CPI lub HICP, dla pracy bezrobocie GUS lub Eurostatu, a dla firm PKB, stopa NBP, ceny lub kursy. Porównanie walutowe zalicza zaakceptowana interpretacja w sekcji firm z najnowszym notowaniem i starszym odczytem z porównywalnej serii.
+
+W sekcji perspektyw zaakceptowany wniosek lub interpretacja stanowi werdykt, jeśli ma aktualne dowody z dwóch domen przy ich dostępności. Do pokrycia potrzebne są również oba scenariusze. Brak werdyktu daje `INCOMPLETE` i pozwala opublikować raport ze statusem `PARTIAL`. Status `COMPLETED` oznacza publikację bez błędu komponentu ani niepełnej analizy. Przebieg z błędem krytycznym kończy się jako `FAILED`, ze śladem diagnostycznym.
 
 ## Ścieżki offline i dalszy zakres
 
-Tryb demo wykorzystuje lokalne dane testowe i generator deterministyczny. Odtworzenie migawki uruchamia walidator na zapisanych wejściach i oryginalnym kandydacie, bez modelu i bazy aplikacji. Gemini jest rozważany do ekstrakcji lub dodatkowej interpretacji w przyszłości. Cache oraz przyrostowe pobieranie pozostają poza MVP. [Decyzje](DECISIONS.md) · [Przykładowy raport](MVP_SAMPLE_REPORT.md)
+Tryb demo podaje konektorom lokalne dane testowe i buduje raport generatorem deterministycznym. Replay uruchamia walidator na zapisanych wejściach i oryginalnym kandydacie, bez modelu i bazy aplikacji. Cache oraz przyrostowe pobieranie pozostają poza MVP. [Decyzje](DECISIONS.md) · [Przykładowy raport](MVP_SAMPLE_REPORT.md)
 
 Po walidacji LIVE zapisywana jest też lokalna migawka zaakceptowanego kandydata. Odtworzenie z zapisem HTML do osobnego pliku działa bez GPT.
 
 ```bash
-uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json --html replay.html
+uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_d9bcfc79848d.json --html replay.html
 ```

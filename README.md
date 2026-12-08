@@ -20,10 +20,12 @@ Polish Economy Agent builds a Polish macroeconomic report from official data. Th
 
 ### Data flow and Fact-First V6
 
+![Architecture showing LIVE, offline demo, replay and the audit archive](docs/images/architecture.svg)
+
 1. NBP, GUS and Eurostat connectors retrieve official observations. The pipeline stores source evidence and normalized observations in append-only SQLite v2 with a link to the current `run_id`.
 2. Storage compares `Decimal` values within the same source, definition, unit, frequency and observation period. An unchanged value retrieved in a new run gets fresh evidence and an observation with the same version. A changed value within a comparable series gets a new version and a predecessor link. Diagnostics distinguish observations returned by the connectors (`records_fetched`) from rows actually inserted (`observations_saved`).
 3. Tavily contributes untrusted qualitative context. Verified observations from this run, comparable history and deterministic calculations form the factual record for one GPT call. GPT writes its own analysis under `fact-first-v6`, with claim types, fact and source IDs, assumptions, qualitative uncertainty and verification conditions.
-4. Python produces the numeric facts and citations from the registry. It checks claim structure, source attribution and structured comparisons and discards invalid optional claims. A complete V6 analysis includes an interpretation or inference and both a baseline and an alternative scenario. The HTML renderer escapes untrusted content. [Architecture diagram and details](docs/ARCHITECTURE.md)
+4. Python renders numbers and citations from the registry and checks claim structure, provenance and comparability. Invalid optional claims are omitted with a warning. A separate coverage check looks for accepted analysis with current, section-relevant evidence. Firms must cite the latest and a comparable older reading for each available FX comparison. The outlook needs its own assessment supported by two current domains when available, followed by both scenarios. The HTML renderer escapes untrusted content. [Architecture details](docs/ARCHITECTURE.md)
 
 ### Local use
 
@@ -54,10 +56,10 @@ After dependencies are available locally, run:
 ```bash
 uv sync --offline --locked --group dev
 uv run --offline --no-sync pytest -q
-uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json
+uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_d9bcfc79848d.json
 ```
 
-Release audit: **366 tests passed**. The replay command reads a saved local snapshot and validates the original candidate without GPT or an application database. Snapshots are local diagnostic files and are excluded from Git. The sample and screenshots use the approved LIVE report. [Quality gates](docs/QUALITY_GATES.md)
+Replay validates the original candidate from a local snapshot without GPT or an application database. The December 8 snapshot retains all 13 claims and both scenarios with zero warnings. Its analysis remains incomplete because the assessment is in the trends section. Local snapshots are excluded from Git. The sample and screenshots use the approved LIVE report. [Closure audit](docs/agent-reports/TASK-FINAL-V031-CLOSURE.md)
 
 ### MVP limitations
 
@@ -81,10 +83,12 @@ Polish Economy Agent sporządza raport makroekonomiczny Polski z oficjalnych dan
 
 ### Przepływ danych i Fact-First V6
 
+![Architektura obejmująca LIVE, demo offline, replay i archiwum audytowe](docs/images/architecture.svg)
+
 1. Konektory NBP, GUS i Eurostatu pobierają oficjalne obserwacje. Potok zapisuje dowody źródłowe i znormalizowane obserwacje w SQLite v2 w trybie append-only, z powiązaniem do bieżącego `run_id`.
 2. Magazyn porównuje wartości `Decimal` dla tego samego źródła, definicji, jednostki, częstotliwości i okresu. Powtórny odczyt tej samej wartości zachowuje wersję i otrzymuje dowód oraz obserwację z bieżącego przebiegu. Zmiana wartości w porównywalnej serii otrzymuje kolejną wersję i odwołanie do poprzednika. Diagnostyka odróżnia obserwacje zwrócone przez konektory (`records_fetched`) od rzeczywiście dopisanych wierszy (`observations_saved`).
 3. Tavily dostarcza niezaufanego kontekstu jakościowego. Zweryfikowane odczyty z bieżącego przebiegu, porównywalna historia i deterministyczne obliczenia są podstawą jednego wywołania GPT. W kontrakcie `fact-first-v6` GPT pisze własną analizę z typami twierdzeń, identyfikatorami faktów i źródeł, założeniami, jakościową niepewnością i warunkami sprawdzenia.
-4. Python odtwarza fakty liczbowe i przypisy z rejestru. Weryfikuje strukturę twierdzeń, pochodzenie danych i porównania ustrukturyzowane, a błędne opcjonalne twierdzenia pomija. Kompletna analiza zawiera interpretację lub wniosek oraz scenariusz bazowy i alternatywny. Renderer stosuje ucieczkę znaków w treści niezaufanej. [Diagram architektury i szczegóły](docs/ARCHITECTURE.md)
+4. Python odtwarza liczby i przypisy z rejestru oraz weryfikuje strukturę twierdzeń, pochodzenie danych i porównywalność. Pominięcie błędnego twierdzenia opcjonalnego generuje ostrzeżenie. Osobna kontrola pokrycia sprawdza aktualne dowody właściwe dla każdej sekcji. W sekcji firm każde dostępne porównanie walutowe wymaga najnowszego i starszego porównywalnego notowania. W perspektywach osobny werdykt opiera się na dwóch aktualnych domenach, jeśli są dostępne, i poprzedza oba scenariusze. Renderer stosuje ucieczkę znaków w treści niezaufanej. [Szczegóły architektury](docs/ARCHITECTURE.md)
 
 ### Uruchomienie lokalne
 
@@ -115,10 +119,10 @@ Po udostępnieniu zależności lokalnie uruchom:
 ```bash
 uv sync --offline --locked --group dev
 uv run --offline --no-sync pytest -q
-uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_12bc7794a868.json
+uv run --offline --no-sync python -m modules.replay_validator instance/diagnostics/RUN_d9bcfc79848d.json
 ```
 
-W audycie wydania **zaliczono 366 testów**. Polecenie odtwarza walidację oryginalnego kandydata z lokalnej migawki, bez GPT i bez bazy aplikacji. Migawki diagnostyczne pozostają poza Gitem. Przykład i zrzuty pochodzą z zatwierdzonego raportu LIVE. [Bramki jakości](docs/QUALITY_GATES.md)
+Replay weryfikuje oryginalnego kandydata z lokalnej migawki bez GPT i bazy aplikacji. Migawka z 8 grudnia zachowuje 13 twierdzeń i oba scenariusze przy zerze ostrzeżeń. Analiza ma status niekompletnej, ponieważ ocena znajduje się w sekcji trendów. Migawki pozostają poza Gitem. Przykład i zrzuty pochodzą z zatwierdzonego raportu LIVE. [Raport odbioru offline](docs/agent-reports/TASK-FINAL-V031-CLOSURE.md)
 
 ### Ograniczenia MVP
 

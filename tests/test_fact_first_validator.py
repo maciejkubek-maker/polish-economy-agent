@@ -325,6 +325,84 @@ def test_v6_keeps_distinct_eurostat_datasets_out_of_the_same_series():
     assert [warning["condition"] for warning in warnings] == ["same_methodology"]
 
 
+@pytest.mark.parametrize(("evidence", "credited"), [
+    (["GDP_YOY"], False),
+    (["NBP"], True),
+    (["DERIVED_PL_REAL_INTEREST_RATE"], True),
+])
+def test_v6_credits_requires_current_nbp_evidence(evidence, credited):
+    rows = observations("GDP_YOY", "NBP", "CPI")
+    rows[1]["is_current_table"] = True
+    sources = {"GDP_YOY": ["SRC_EUROSTAT"], "NBP": ["SRC_NBP"],
+               "DERIVED_PL_REAL_INTEREST_RATE": ["SRC_GUS_DBW", "SRC_NBP"]}
+    candidate = json.loads(reasoning_candidate())
+    candidate["sections"]["3"]["credits"] = [{"type": "claim", "claim": economic_claim(
+        supporting_fact_ids=evidence, supporting_source_ids=sources[evidence[0]],
+    )}]
+    metadata, warnings = {}, []
+    replay_snapshot({**snapshot(json.dumps(candidate), rows), "version": ff.REASONING_VERSION},
+                    analysis_metadata=metadata, warnings=warnings)
+    assert not warnings
+    credits = metadata["analysis_coverage"]["credits"]
+    assert credits["data_available"] and credits["has_analysis"] is credited
+
+
+@pytest.mark.parametrize(("section", "includes_latest", "covered"), [
+    ("2", True, False), ("4", False, False), ("4", True, True),
+])
+def test_v6_fx_coverage_requires_comparable_pair_in_firms(section, includes_latest, covered):
+    base = observations("EUR")[0]
+    rows = [{**base, "observation_id": f"EUR_{day}", "period_start": f"2026-12-{day}",
+             "period_end": f"2026-12-{day}", "source_url": base["source_url"].replace("2026-10-30", f"2026-12-{day}")}
+            for day in ("02", "03", "04")]
+    candidate = json.loads(reasoning_candidate())
+    candidate["sections"][section] = [{"type": "claim", "claim": economic_claim(
+        supporting_fact_ids=["EUR_02", "EUR_04" if includes_latest else "EUR_03"],
+        supporting_source_ids=["SRC_NBP"],
+    )}]
+    metadata = {}
+    replay_snapshot({**snapshot(json.dumps(candidate), rows), "version": ff.REASONING_VERSION},
+                    analysis_metadata=metadata)
+    firms = metadata["analysis_coverage"]["firms"]
+    assert firms["data_available"] and firms["fx_comparisons"] == {"PL_FX_EUR_PLN": covered}
+
+
+@pytest.mark.parametrize(("outlook_evidence", "assessment"), [
+    (None, None), (["GDP_YOY", "GDP"], None), (["GDP_YOY", "CPI"], "verdict"),
+])
+def test_v6_outlook_requires_its_own_multidomain_assessment(outlook_evidence, assessment):
+    rows = observations("GDP_YOY", "GDP", "CPI")
+    candidate = json.loads(reasoning_candidate(economic_claim(
+        claim_id="trends", supporting_fact_ids=["GDP_YOY", "CPI"],
+        supporting_source_ids=["SRC_EUROSTAT", "SRC_GUS_DBW"], text="Ocena wcześniejszych trendów.",
+    )))
+    conditional = {"assumptions": ["Popyt pozostaje stabilny."], "time_horizon": "Kolejny kwartał",
+                   "verification_conditions": ["Sprawdź odczyt CPI."]}
+    blocks = candidate["sections"]["5"]
+    for role in ("BASELINE", "ALTERNATIVE"):
+        blocks.append({"type": "claim", "claim": economic_claim(
+            "SCENARIO", claim_id=role, scenario_role=role, **conditional,
+        )})
+    if outlook_evidence:
+        blocks.append({"type": "claim", "claim": economic_claim(
+            claim_id="verdict", supporting_fact_ids=outlook_evidence, text="Ocena sytuacji gospodarczej.",
+            supporting_source_ids=["SRC_EUROSTAT", "SRC_GUS_DBW"] if "CPI" in outlook_evidence else ["SRC_EUROSTAT"],
+        )})
+    metadata, warnings = {}, []
+    rendered = replay_snapshot({**snapshot(json.dumps(candidate), rows), "version": ff.REASONING_VERSION},
+                               analysis_metadata=metadata, warnings=warnings)
+    assert not warnings and metadata["fact_integrity_status"] == "VALIDATED"
+    outlook = metadata["analysis_coverage"]["outlook"]
+    assert outlook["assessment_claim_id"] == assessment and outlook["has_analysis"] is bool(assessment)
+    assert "Ocena wcześniejszych trendów." in rendered["1"]
+    assert "Ocena wcześniejszych trendów." not in rendered["5"]
+    if assessment:
+        assert rendered["5"].startswith("Ocena sytuacji gospodarczej.")
+    else:
+        assert metadata["analysis_status"] == "INCOMPLETE"
+        assert "syntetycznej oceny przed scenariuszami" in rendered["5"]
+
+
 def test_run_0bebdc88da89_reconstructed_attribution():
     """Rekonstrukcja odrzuconego przypisania [4]. Pełna odpowiedź GPT jest niedostępna."""
     rows = observations("GDP", "UNEMP")
